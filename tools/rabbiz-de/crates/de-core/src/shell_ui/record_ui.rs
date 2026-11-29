@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::process::Child;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use de_config::Privileged;
 use crate::state::De;
+use de_config::Privileged;
 
 pub(crate) struct RecordState {
     child: Option<Child>,

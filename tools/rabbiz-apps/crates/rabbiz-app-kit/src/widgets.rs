@@ -2,7 +2,7 @@
 
 use de_api::{Pixels, Point, Rect, Size};
 use de_design::tokens::{self, Theme};
-use de_paint::{text, Canvas};
+use de_paint::{Canvas, text};
 
 use crate::{icons, ui};
 
@@ -74,7 +74,7 @@ pub enum TopBarHit {
     Action,
 }
 
-/// Material 3 top app bar with optional back navigation and trailing action button.
+/// Material 3 top app bar with optional local Up navigation and trailing action button.
 pub struct TopAppBar;
 
 impl TopAppBar {
@@ -827,22 +827,14 @@ pub fn icon_btn(
             if pressed {
                 ui::press_overlay(c, t, r, radius, 0.10);
             }
-            if selected {
-                t.accent
-            } else {
-                t.text2
-            }
+            if selected { t.accent } else { t.text2 }
         }
         IconBtnStyle::Tonal => {
             c.fill_rounded_rect(r, radius, t.surface2);
             if pressed {
                 ui::press_overlay(c, t, r, radius, 0.10);
             }
-            if selected {
-                t.accent
-            } else {
-                t.text
-            }
+            if selected { t.accent } else { t.text }
         }
         IconBtnStyle::Filled => {
             c.fill_rounded_rect(r, radius, t.accent);

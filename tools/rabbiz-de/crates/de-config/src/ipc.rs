@@ -96,10 +96,23 @@ pub enum IpcCommand {
     },
     /// Enable or disable Desktop Mode (floating windows + auto-landscape on handset).
     SetDesktopMode { enabled: bool },
-    /// Enable or disable AOSP-style Immersive Mode (hides system bars).
+    /// Enable or disable Immersive Mode for foreground apps (hides system bars).
     SetImmersive { enabled: bool },
     /// Resize the virtual output (e.g., 1920x1080 for `rabbiz-mirror` DeX-on-PC).
     SetVirtualOutput { width: u32, height: u32 },
+    /// Select the session-only emulated device panel and orientation.
+    ///
+    /// `native_width`/`native_height` describe the unrotated panel. Unlike
+    /// [`IpcCommand::SetVirtualOutput`], this is a handset/tablet device preset
+    /// and must not infer Desktop Mode from the aspect ratio.
+    SetEmulatedDevice {
+        native_width: u32,
+        native_height: u32,
+        form_factor: String,
+        orientation: String,
+    },
+    /// Persist and immediately apply the light/dark theme mode.
+    SetThemeMode { theme_mode: String },
 }
 
 const fn default_true() -> bool {
@@ -196,6 +209,9 @@ pub struct ShellStateSnapshot {
     pub screen: String,
     pub locked: bool,
     pub output: Size,
+    /// Unrotated native pixel dimensions of the active virtual/device profile.
+    #[serde(default)]
+    pub native_output: Size,
     pub insets: InsetSummary,
     pub windows: Vec<WindowSummary>,
     /// Applied screen orientation name (`portrait`, `landscape_cw`, ...).
@@ -210,9 +226,21 @@ pub struct ShellStateSnapshot {
     /// Active form factor (`handset`, `tablet`, `desktop`).
     #[serde(default)]
     pub form_factor: String,
-    /// Whether Immersive Mode (hidden system bars) is active.
+    /// Whether Immersive Mode is active; bars hide while an app is foreground.
     #[serde(default)]
     pub immersive: bool,
+    /// Current persisted theme mode (`light` or `dark`).
+    #[serde(default)]
+    pub theme_mode: String,
+    /// Currently open top-edge panel (`notifications` or `quick`), or empty.
+    #[serde(default)]
+    pub panel: String,
+    /// Number of notifications currently visible in the notification shade.
+    #[serde(default)]
+    pub notification_count: usize,
+    /// Persisted shell language preference (`en` or `th`).
+    #[serde(default)]
+    pub language: String,
 }
 
 /// Decode a single IPC request line, enforcing [`MAX_MESSAGE_BYTES`].
@@ -393,6 +421,21 @@ mod tests {
                     value: "42".into(),
                 },
             },
+            IpcRequest {
+                id: 13,
+                command: IpcCommand::SetEmulatedDevice {
+                    native_width: 1600,
+                    native_height: 2560,
+                    form_factor: "tablet".into(),
+                    orientation: "portrait".into(),
+                },
+            },
+            IpcRequest {
+                id: 14,
+                command: IpcCommand::SetThemeMode {
+                    theme_mode: "dark".into(),
+                },
+            },
         ];
 
         for req in cases {
@@ -400,6 +443,32 @@ mod tests {
             let parsed = decode_request(&wire).expect("decode");
             assert_eq!(parsed, req);
         }
+    }
+
+    #[test]
+    fn viewer_emulator_control_wire_contract_decodes_exactly() {
+        let device = decode_request(
+            r#"{"id":21,"cmd":"set_emulated_device","native_width":720,"native_height":1600,"form_factor":"handset","orientation":"landscape_ccw"}"#,
+        )
+        .expect("decode device command");
+        assert_eq!(
+            device.command,
+            IpcCommand::SetEmulatedDevice {
+                native_width: 720,
+                native_height: 1600,
+                form_factor: "handset".into(),
+                orientation: "landscape_ccw".into(),
+            }
+        );
+
+        let theme = decode_request(r#"{"id":22,"cmd":"set_theme_mode","theme_mode":"dark"}"#)
+            .expect("decode theme command");
+        assert_eq!(
+            theme.command,
+            IpcCommand::SetThemeMode {
+                theme_mode: "dark".into(),
+            }
+        );
     }
 
     #[test]
@@ -502,12 +571,17 @@ mod tests {
             screen: "home".into(),
             locked: false,
             output: Size::new(720, 1600),
+            native_output: Size::new(720, 1600),
             insets: InsetSummary { ime_bottom: 0 },
             orientation: "portrait".into(),
             auto_rotate: true,
             desktop_mode: false,
             form_factor: "handset".into(),
             immersive: false,
+            theme_mode: "light".into(),
+            language: "en".into(),
+            notification_count: 0,
+            panel: String::new(),
             windows: vec![WindowSummary {
                 app_id: "org.kde.kalk".into(),
                 focused: false,
@@ -517,6 +591,7 @@ mod tests {
         let line = encode_response(&resp).expect("encode");
         assert!(line.ends_with('\n'));
         assert!(!line.contains("\"error\""));
+        assert!(line.contains("\"native_output\":{\"h\":1600,\"w\":720}"));
 
         let err = IpcResponse::err(2, "permission_denied");
         let err_line = encode_response(&err).expect("encode err");

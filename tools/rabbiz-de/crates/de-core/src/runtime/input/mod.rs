@@ -230,9 +230,7 @@ fn is_external_bus(syspath: Option<&std::path::Path>, usb_id: Option<(u32, u32)>
     }
     let on_usb = path.components().any(|c| {
         c.as_os_str().to_str().is_some_and(|seg| {
-            seg.len() > 3
-                && seg.starts_with("usb")
-                && seg[3..].bytes().all(|b| b.is_ascii_digit())
+            seg.len() > 3 && seg.starts_with("usb") && seg[3..].bytes().all(|b| b.is_ascii_digit())
         })
     });
     on_usb && usb_id.is_some_and(|(vid, pid)| vid != 0 && pid != 0)
@@ -250,6 +248,11 @@ mod tests {
     /// while a shell screen is foreground.
     #[test]
     fn claim_touch_decision_table() {
+        assert_eq!(
+            crate::runtime::state::system_bar_insets(false).top,
+            de_ui::chrome::STATUS_H,
+            "the visible compositor status bar must match the reserved app inset"
+        );
         for zone in [
             Zone::NavBar,
             Zone::TopEdge,
@@ -290,17 +293,21 @@ mod tests {
 
     #[test]
     fn external_bus_rejects_platform_gpio_keys_and_accepts_usb_and_bt() {
-        use std::path::Path;
         use super::is_external_bus;
+        use std::path::Path;
 
         // A21s volume buttons: platform bus with non-zero vendor/product 0001:0001.
         assert!(!is_external_bus(
-            Some(Path::new("/sys/devices/platform/gpio-keys/input/input2/event2")),
+            Some(Path::new(
+                "/sys/devices/platform/gpio-keys/input/input2/event2"
+            )),
             Some((1, 1)),
         ));
         // A21s power key & virtual uinput.
         assert!(!is_external_bus(
-            Some(Path::new("/sys/devices/platform/s2mpu12-power-keys/input/input1/event1")),
+            Some(Path::new(
+                "/sys/devices/platform/s2mpu12-power-keys/input/input1/event1"
+            )),
             Some((0, 0)),
         ));
         assert!(!is_external_bus(

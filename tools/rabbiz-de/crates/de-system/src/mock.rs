@@ -327,7 +327,10 @@ mod tests {
 
         apply("media", "Midnight Signal|Devded|paused").unwrap();
         let m = snapshot().media.unwrap();
-        assert_eq!((m.title.as_str(), m.artist.as_str(), m.playing), ("Midnight Signal", "Devded", false));
+        assert_eq!(
+            (m.title.as_str(), m.artist.as_str(), m.playing),
+            ("Midnight Signal", "Devded", false)
+        );
         media_toggle_playing();
         assert!(snapshot().media.unwrap().playing);
         apply("media", "none").unwrap();

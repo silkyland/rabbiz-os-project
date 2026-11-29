@@ -16,6 +16,16 @@ pub const DEFAULT_THEME: &str = "light";
 pub const DEFAULT_KEYBOARD: &str = "rabbiz-osk";
 pub const DEFAULT_LOCK_METHOD: &str = "swipe";
 pub const DEFAULT_LOCKSCREEN_NOTIFICATIONS: &str = "show_all";
+/// Curated first-run Home contents. Remaining apps stay in the drawer until
+/// the user adds them; membership is persisted in `homeOrder`.
+pub const DEFAULT_HOME_ORDER: &[&str] = &[
+    "rabbiz-dialer",
+    "rabbiz-sms",
+    "rabbiz-contacts",
+    "rabbiz-files",
+    "rabbiz-photos",
+    "rabbiz-settings",
+];
 
 /// Supported `Prefs::lock_method` values (`docs/DE-KEYGUARD-AUTH.md` §3).
 pub const VALID_LOCK_METHODS: &[&str] = &["swipe", "pin", "passphrase", "biometric"];
@@ -30,10 +40,25 @@ fn default_search_engine() -> String {
     "google".into()
 }
 
+fn default_home_order() -> Vec<String> {
+    DEFAULT_HOME_ORDER
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect()
+}
+
+fn default_home_layout_initialized() -> bool {
+    false
+}
+
 /// Supported web search engines: `(id, display_name, query_url_prefix)`.
 pub const SEARCH_ENGINES: &[(&str, &str, &str)] = &[
     ("google", "Google", "https://www.google.com/search?q="),
-    ("perplexity", "Perplexity", "https://www.perplexity.ai/search?q="),
+    (
+        "perplexity",
+        "Perplexity",
+        "https://www.perplexity.ai/search?q=",
+    ),
     ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q="),
     ("yahoo", "Yahoo", "https://search.yahoo.com/search?p="),
     ("live", "Live", "https://www.bing.com/search?q="),
@@ -99,13 +124,22 @@ pub struct Prefs {
     /// session wrapper; the JSON key exists so prefs survives a mode wipe.
     #[serde(rename = "deTheme")]
     pub theme_mode: String,
+    /// Optional shell language choice (`en` or `th`); absent follows `$LANG`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Fresh installs start onboarding; old preference files default complete.
+    #[serde(default = "default_true")]
+    pub first_run_complete: bool,
     /// Desktop-ids hidden from the drawer/home (M3-T3).
     pub hidden_apps: BTreeSet<String>,
     /// Pinned dock entries, left to right (desktop-ids, ≤ 6).
     pub dock: Vec<String>,
-    /// Optional explicit home-grid order (desktop-ids). Unlisted apps follow
-    /// in catalog order.
+    /// Explicit Home-grid membership and order (desktop-ids).
     pub home_order: Vec<String>,
+    /// Distinguishes a deliberately empty Home from old configs whose empty
+    /// list meant "show every catalog app".
+    #[serde(default = "default_home_layout_initialized")]
+    pub home_layout_initialized: bool,
     /// Suppress notification interruptions; history remains available.
     pub do_not_disturb: bool,
     /// Seconds of no input before the screen dims and then sleeps; `0` =
@@ -147,9 +181,12 @@ impl Default for Prefs {
             accent: DEFAULT_ACCENT.into(),
             wallpaper_id: DEFAULT_WALLPAPER.into(),
             theme_mode: DEFAULT_THEME.into(),
+            language: None,
+            first_run_complete: false,
             hidden_apps: BTreeSet::new(),
             dock: Vec::new(),
-            home_order: Vec::new(),
+            home_order: default_home_order(),
+            home_layout_initialized: true,
             do_not_disturb: false,
             screen_timeout_sec: 600,
             keyboard_id: DEFAULT_KEYBOARD.into(),
@@ -166,6 +203,28 @@ impl Default for Prefs {
 }
 
 impl Prefs {
+    /// Persist the first-run choice atomically; failed writes leave this value unchanged.
+    pub fn finish_first_run(&mut self, language: &str) -> Result<(), String> {
+        self.finish_first_run_to(&Self::path(), language)
+    }
+
+    pub fn finish_first_run_to(
+        &mut self,
+        path: &std::path::Path,
+        language: &str,
+    ) -> Result<(), String> {
+        if !matches!(language, "en" | "th") {
+            return Err(format!("unsupported language: {language}"));
+        }
+        let mut next = self.clone();
+        next.language = Some(language.to_owned());
+        next.first_run_complete = true;
+        next.save_to(path)
+            .map_err(|e| format!("failed to persist first-run settings: {e}"))?;
+        *self = next;
+        Ok(())
+    }
+
     /// Own file: `$XDG_CONFIG_HOME/rabbiz-de/prefs.json` (or `~/.config`).
     #[must_use]
     pub fn path() -> PathBuf {
@@ -214,6 +273,8 @@ impl Prefs {
         let Ok(text) = std::fs::read_to_string(legacy) else {
             return p;
         };
+        // A migrated shell has already completed its own first-run setup.
+        p.first_run_complete = true;
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
             return p;
         };
@@ -258,7 +319,10 @@ impl Prefs {
                             .unwrap_or_default()
                     };
                     p.dock = ids("dock");
-                    p.home_order = ids("desktop");
+                    let legacy_home = ids("desktop");
+                    if !legacy_home.is_empty() {
+                        p.home_order = legacy_home;
+                    }
                 }
             }
         }
@@ -437,7 +501,34 @@ impl Prefs {
 
     /// Parse; unknown keys ignored, missing keys default.
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(text)
+        let value: serde_json::Value = serde_json::from_str(text)?;
+        let initialized = value
+            .get("homeLayoutInitialized")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let mut p: Self = serde_json::from_value(value)?;
+        p.home_layout_initialized = initialized;
+        Ok(p)
+    }
+
+    /// Materialize the pre-explicit Home layout from the currently visible
+    /// catalog. Called once during startup after app discovery.
+    pub fn initialize_home_layout(&mut self, visible_grid: &[String]) {
+        if self.home_layout_initialized {
+            return;
+        }
+        if self.home_order.is_empty() {
+            self.home_order = visible_grid.to_vec();
+        } else {
+            let mut order = self.home_order.clone();
+            for id in visible_grid {
+                if !order.contains(id) {
+                    order.push(id.clone());
+                }
+            }
+            self.home_order = order;
+        }
+        self.home_layout_initialized = true;
     }
 
     /// Drawer/home visibility.
@@ -469,6 +560,22 @@ impl Prefs {
         self.dock.retain(|d| d != desktop_id);
     }
 
+    /// Add an app to Home while preserving the user's existing order.
+    pub fn add_to_home(&mut self, desktop_id: &str) {
+        self.unpin_dock(desktop_id);
+        if !self.home_order.iter().any(|id| id == desktop_id) {
+            self.home_order.push(desktop_id.into());
+        }
+        self.home_layout_initialized = true;
+    }
+
+    /// Remove an app from both Home and the dock; it remains available in the drawer.
+    pub fn remove_from_home(&mut self, desktop_id: &str) {
+        self.home_order.retain(|id| id != desktop_id);
+        self.unpin_dock(desktop_id);
+        self.home_layout_initialized = true;
+    }
+
     /// Drop `desktop_id` on the dock at `slot` (a drag rearrange).
     ///
     /// Membership is exclusive: a dock app is not also on the grid. If the
@@ -498,6 +605,7 @@ impl Prefs {
             order.insert(swap_to.min(order.len()), d);
         }
         self.home_order = order;
+        self.home_layout_initialized = true;
     }
 
     /// Drop `desktop_id` on the grid at global index `index` (a dock app
@@ -507,6 +615,7 @@ impl Prefs {
         let mut order: Vec<String> = grid.iter().filter(|g| *g != desktop_id).cloned().collect();
         order.insert(index.min(order.len()), desktop_id.into());
         self.home_order = order;
+        self.home_layout_initialized = true;
     }
 }
 
@@ -537,6 +646,70 @@ mod drop_tests {
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn defaults_are_curated_and_old_layout_waits_for_catalog_migration() {
+        let p = Prefs::default();
+        assert_eq!(p.home_order, default_home_order());
+        assert!(p.home_layout_initialized);
+        assert!(!p.first_run_complete);
+
+        let old = Prefs::from_json(r#"{"homeOrder":[],"dock":[]}"#).unwrap();
+        assert!(
+            old.first_run_complete,
+            "existing prefs must skip onboarding"
+        );
+        assert!(old.home_order.is_empty());
+        assert!(!old.home_layout_initialized);
+        let mut migrated = old.clone();
+        migrated.initialize_home_layout(&ids(&["a", "b", "c"]));
+        assert_eq!(migrated.home_order, ids(&["a", "b", "c"]));
+        assert!(migrated.home_layout_initialized);
+
+        let partial = Prefs::from_json(r#"{"homeOrder":["b"],"dock":[]}"#).unwrap();
+        let mut migrated_partial = partial;
+        migrated_partial.initialize_home_layout(&ids(&["a", "b", "c"]));
+        assert_eq!(migrated_partial.home_order, ids(&["b", "a", "c"]));
+        let intentionally_empty =
+            Prefs::from_json(r#"{"homeLayoutInitialized":true,"homeOrder":[],"dock":[]}"#).unwrap();
+        assert!(intentionally_empty.home_order.is_empty());
+        assert!(intentionally_empty.home_layout_initialized);
+    }
+
+    #[test]
+    fn first_run_language_is_validated_and_persisted_transactionally() {
+        let dir =
+            std::env::temp_dir().join(format!("rabbiz-first-run-test-{}", std::process::id()));
+        let path = dir.join("prefs.json");
+        let mut prefs = Prefs::default();
+        assert!(prefs.finish_first_run_to(&path, "xx").is_err());
+        assert!(!prefs.first_run_complete);
+        prefs.finish_first_run_to(&path, "th").unwrap();
+        assert!(prefs.first_run_complete);
+        assert_eq!(prefs.language.as_deref(), Some("th"));
+        let loaded = Prefs::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert!(loaded.first_run_complete);
+        assert_eq!(loaded.language.as_deref(), Some("th"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn membership_changes_persist_as_an_explicit_empty_or_ordered_list() {
+        let mut p = Prefs::default();
+        p.add_to_home("rabbiz-terminal");
+        assert_eq!(
+            p.home_order.last().map(String::as_str),
+            Some("rabbiz-terminal")
+        );
+        p.remove_from_home("rabbiz-terminal");
+        for id in DEFAULT_HOME_ORDER {
+            p.remove_from_home(id);
+        }
+        assert!(p.home_order.is_empty());
+        let loaded = Prefs::from_json(&p.to_json()).unwrap();
+        assert!(loaded.home_order.is_empty());
+        assert!(loaded.home_layout_initialized);
     }
 
     #[test]

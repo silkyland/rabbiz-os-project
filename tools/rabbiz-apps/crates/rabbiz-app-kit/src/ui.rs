@@ -3,13 +3,25 @@
 use std::time::Duration;
 
 use de_api::{Point, Rect, Size};
-use de_design::motion::{bezier_eval, Bezier};
+use de_design::motion::{Bezier, FormFactor, bezier_eval};
 use de_design::tokens::{self, Theme};
-use de_paint::{text, Canvas};
+use de_paint::{Canvas, text};
 
 pub const TOP_SAFE: i32 = tokens::STATUS_BAR_HEIGHT;
 pub const BOTTOM_SAFE: i32 = tokens::GESTURE_BAR_HEIGHT + 12;
 pub const MARGIN: i32 = 24;
+
+/// Display-aware spacing, safe-area and minimum touch-target metrics.
+#[must_use]
+pub fn display_metrics(size: Size, form_factor: FormFactor) -> de_design::metrics::Metrics {
+    de_design::metrics::Metrics::for_display(size, form_factor)
+}
+
+/// Center a visual control in a hit area that meets the current touch target.
+#[must_use]
+pub fn hit_target(rect: Rect, size: Size, form_factor: FormFactor) -> Rect {
+    display_metrics(size, form_factor).hit_target(rect, size)
+}
 
 #[must_use]
 pub fn styled(size: f32, weight: u16, color: [u8; 4]) -> text::LabelStyle {
@@ -396,5 +408,24 @@ mod tests {
 
         scrollbar(&mut c, &tokens::LIGHT, track, 400, 2400);
         assert!(c.pixmap().data().iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn hit_target_uses_form_factor_metrics() {
+        let phone = hit_target(
+            Rect::new(50, 50, 24, 24),
+            Size::new(720, 1600),
+            FormFactor::Handset,
+        );
+        assert_eq!(phone.w, 48);
+        assert_eq!(phone.h, 48);
+
+        let tablet = hit_target(
+            Rect::new(400, 400, 24, 24),
+            Size::new(1600, 2560),
+            FormFactor::Tablet,
+        );
+        assert_eq!(tablet.w, 72);
+        assert_eq!(tablet.h, 72);
     }
 }

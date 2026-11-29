@@ -3,6 +3,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+use std::cell::RefCell;
+
 use serde::{Deserialize, Serialize};
 
 pub(crate) const TAB_COUNT: usize = 4;
@@ -252,7 +255,35 @@ pub(crate) fn timer_remaining(banked: Duration, started: Option<Instant>) -> Dur
 
 // ---------- alarms persistence ----------
 
+#[cfg(test)]
+thread_local! {
+    static TEST_DATA_HOME: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Per-test-thread data home so persistence tests do not mutate process-wide
+/// environment variables or race with GUI-model tests running in parallel.
+#[cfg(test)]
+pub(crate) struct TestDataHome(Option<PathBuf>);
+
+#[cfg(test)]
+impl Drop for TestDataHome {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        TEST_DATA_HOME.with(|home| *home.borrow_mut() = previous);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_data_home(path: PathBuf) -> TestDataHome {
+    let previous = TEST_DATA_HOME.with(|home| home.borrow_mut().replace(path));
+    TestDataHome(previous)
+}
+
 pub(crate) fn data_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = TEST_DATA_HOME.with(|home| home.borrow().clone()) {
+        return path.join("rabbiz-clock");
+    }
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))

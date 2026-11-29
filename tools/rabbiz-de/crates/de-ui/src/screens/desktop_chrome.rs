@@ -136,7 +136,11 @@ pub fn render_titlebar(width: i32, theme: &Theme, model: &WindowChromeModel<'_>)
     } else {
         model.title
     };
-    let ink = if model.focused { theme.text } else { theme.text2 };
+    let ink = if model.focused {
+        theme.text
+    } else {
+        theme.text2
+    };
     let title_style = LabelStyle {
         size: 14.0,
         line_height: 18.0,
@@ -153,11 +157,7 @@ pub fn render_titlebar(width: i32, theme: &Theme, model: &WindowChromeModel<'_>)
             } else {
                 theme.surface3
             };
-            c.fill_rounded_rect(
-                Rect::new(r.x + 4, r.y + 4, r.w - 8, r.h - 8),
-                8.0,
-                hover_bg,
-            );
+            c.fill_rounded_rect(Rect::new(r.x + 4, r.y + 4, r.w - 8, r.h - 8), 8.0, hover_bg);
         }
         let btn_ink = if is_close && model.hovered == Some(hit) {
             theme.text_on_accent
@@ -194,7 +194,10 @@ mod tests {
     #[test]
     fn titlebar_hit_distinguishes_move_and_buttons() {
         let r = Rect::new(100, 80, 600, TITLEBAR_H);
-        assert_eq!(hit_titlebar(r, Point::new(150, 96)), Some(TitlebarHit::Move));
+        assert_eq!(
+            hit_titlebar(r, Point::new(150, 96)),
+            Some(TitlebarHit::Move)
+        );
         assert_eq!(
             hit_titlebar(r, Point::new(700 - 10, 96)),
             Some(TitlebarHit::Close)

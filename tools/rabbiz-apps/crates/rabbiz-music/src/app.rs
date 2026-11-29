@@ -16,7 +16,7 @@ use rabbiz_app_kit::{
     ui, AppEvent, AppFrame, AppState, Canvas, Point, Rect, ScrollView, Size, TextInputCtl, Theme,
 };
 
-use crate::library::{self, next_index, prev_index, shuffle_next_index, Scope, Track};
+use crate::library::{self, next_index, prev_index, shuffle_next_index, Repeat, Scope, Track};
 use crate::playback::Player;
 use crate::player::mpv_available;
 
@@ -74,6 +74,10 @@ pub(crate) struct MusicApp {
     /// Scope-chip rects measured at render time — hit-testing matches pixels.
     pub(crate) chip_rects: Vec<Rect>,
     pub(crate) pressed: Option<Hit>,
+    /// Semantic Back reached the library root; consumed once by the runtime.
+    minimize_pending: bool,
+    /// Stable keyboard/screen-reader focus across rendered music controls.
+    focus_order: rabbiz_app_kit::FocusOrder,
 }
 
 /// Everything `render` needs for the library screen (hit-testing agrees).
@@ -145,6 +149,8 @@ impl MusicApp {
             expand_anim: None,
             chip_rects: Vec::new(),
             pressed: None,
+            minimize_pending: false,
+            focus_order: rabbiz_app_kit::FocusOrder::default(),
         }
     }
 
@@ -478,6 +484,28 @@ impl MusicApp {
             }
         }
     }
+
+    fn draw_accessibility_focus(&self, canvas: &mut Canvas, theme: &Theme) {
+        if let (Some(focused), Some(tree)) = (self.focus_order.focused(), self.accessibility_snapshot()) {
+            if let Some(node) = tree.nodes.iter().find(|node| node.id == focused) {
+                let r = node.bounds;
+                let color = theme.accent;
+                canvas.fill_rect(Rect::new(r.x - 2, r.y - 2, r.w + 4, 2), color);
+                canvas.fill_rect(Rect::new(r.x - 2, r.bottom(), r.w + 4, 2), color);
+                canvas.fill_rect(Rect::new(r.x - 2, r.y, 2, r.h), color);
+                canvas.fill_rect(Rect::new(r.right(), r.y, 2, r.h), color);
+            }
+        }
+    }
+
+    fn adjust_accessible_seek(&mut self, forward: bool) -> bool {
+        if self.player.duration <= 0.0 || !self.player.has_track() {
+            return false;
+        }
+        let delta = if forward { 0.05 } else { -0.05 };
+        self.player.seek_to_fraction((self.player.progress() + delta).clamp(0.0, 1.0));
+        true
+    }
 }
 
 impl AppState for MusicApp {
@@ -488,12 +516,144 @@ impl AppState for MusicApp {
         "Music"
     }
 
+    fn accessibility_snapshot(&self) -> Option<rabbiz_app_kit::AccessibilitySnapshot> {
+        use rabbiz_app_kit::{AccessibleAction as Action, AccessibleNode as Node,
+            AccessibleRole as Role, AccessibleState as State, AccessibilitySnapshot};
+        let (w, h) = self.vp;
+        let root = 1;
+        let mut nodes = vec![Node { id: root, parent: None, role: Role::Window,
+            name: self.title().into(), value: None, bounds: Rect::new(0, 0, w, h),
+            state: State::default(), actions: vec![] }];
+        if self.player_open {
+            let g = self.player_geom(w, h);
+            nodes.push(Node { id: 400, parent: Some(root), role: Role::Button,
+                name: "Collapse player".into(), value: None, bounds: g.collapse,
+                state: State { enabled: true, focused: self.focus_order.focused() == Some(400), ..State::default() },
+                actions: vec![Action::Focus, Action::Activate] });
+            let title = self.player.display_title(&self.tracks);
+            nodes.push(Node { id: 402, parent: Some(root), role: Role::StaticText,
+                name: "Now playing".into(), value: Some(if title.is_empty() { "Nothing playing".into() } else { title.to_string() }),
+                bounds: g.title, state: State::default(), actions: vec![] });
+            nodes.push(Node { id: 401, parent: Some(root), role: Role::Slider,
+                name: "Playback position".into(), value: Some(format!("{} of {} seconds", library::format_time(self.player.est_pos()), library::format_time(self.player.duration))),
+                bounds: g.seek_lane, state: State { enabled: true, ..State::default() }, actions: vec![Action::Focus, Action::Increment, Action::Decrement] });
+            let names = ["Shuffle", "Previous track", "Play or pause", "Next track", "Repeat mode"];
+            for (i, (rect, name)) in g.transport.iter().zip(names).enumerate() {
+                let id = 410 + i as u64;
+                let selected = match i { 0 => self.player.shuffle, 4 => self.player.repeat != Repeat::Off, _ => false };
+                nodes.push(Node { id, parent: Some(root), role: Role::Button, name: name.into(), value: None, bounds: *rect,
+                    state: State { enabled: true, selected, focused: self.focus_order.focused() == Some(id), ..State::default() },
+                    actions: vec![Action::Focus, Action::Activate] });
+            }
+        } else {
+            let layout = self.layout(w, h);
+            nodes.push(Node { id: 10, parent: Some(root), role: Role::Button, name: "Rescan music library".into(),
+                value: None, bounds: layout.rescan, state: State { enabled: true, focused: self.focus_order.focused() == Some(10), ..State::default() },
+                actions: vec![Action::Focus, Action::Activate] });
+            if let Some(rect) = layout.empty_btn {
+                let name = if self.tracks.is_empty() { "Scan for music" } else { "Show all tracks" };
+                nodes.push(Node { id: 11, parent: Some(root), role: Role::Button, name: name.into(), value: None,
+                    bounds: rect, state: State { enabled: true, focused: self.focus_order.focused() == Some(11), ..State::default() },
+                    actions: vec![Action::Focus, Action::Activate] });
+            }
+            for (i, scope) in Scope::ALL.iter().enumerate() {
+                if let Some(rect) = self.chip_rects.get(i) {
+                    let id = 20 + i as u64;
+                    nodes.push(Node { id, parent: Some(root), role: Role::Tab, name: scope.label().into(), value: None,
+                        bounds: *rect, state: State { enabled: true, selected: self.scope == *scope,
+                            focused: self.focus_order.focused() == Some(id), ..State::default() }, actions: vec![Action::Focus, Action::Activate] });
+                }
+            }
+            let visible = self.visible();
+            nodes.push(Node { id: 30, parent: Some(root), role: Role::List, name: "Music tracks".into(), value: None,
+                bounds: layout.list, state: State { enabled: true, ..State::default() }, actions: vec![] });
+            for (i, track_index) in visible.iter().copied().enumerate() {
+                let y = layout.list.y + i as i32 * ROW_H - self.list_sv.offset_i32();
+                let top = y.max(layout.list.y);
+                let bottom = (y + ROW_H).min(layout.list.bottom());
+                let rect = Rect::new(0, top, w, bottom - top);
+                if y + ROW_H <= layout.list.y || y >= layout.list.bottom() { continue; }
+                if let Some(track) = self.tracks.get(track_index) {
+                    let id = 1000 + track_index as u64;
+                    nodes.push(Node { id, parent: Some(30), role: Role::ListItem, name: track.title.clone(),
+                        value: Some(track.caption()), bounds: rect, state: State { enabled: true, selected: self.player.current == Some(track_index),
+                            focused: self.focus_order.focused() == Some(id), ..State::default() }, actions: vec![Action::Focus, Action::Activate] });
+                }
+            }
+            if let Some(np) = layout.mini {
+                nodes.push(Node { id: 300, parent: Some(root), role: Role::Button, name: "Open full player".into(), value: None,
+                    bounds: np, state: State { enabled: true, focused: self.focus_order.focused() == Some(300), ..State::default() }, actions: vec![Action::Focus, Action::Activate] });
+                nodes.push(Node { id: 301, parent: Some(root), role: Role::Button, name: if self.player.is_playing() { "Pause" } else { "Play" }.into(), value: None,
+                    bounds: Self::mini_play_rect(np), state: State { enabled: true, focused: self.focus_order.focused() == Some(301), ..State::default() }, actions: vec![Action::Focus, Action::Activate] });
+                nodes.push(Node { id: 302, parent: Some(root), role: Role::Button, name: "Next track".into(), value: None,
+                    bounds: Self::mini_next_rect(np), state: State { enabled: true, focused: self.focus_order.focused() == Some(302), ..State::default() }, actions: vec![Action::Focus, Action::Activate] });
+            }
+        }
+        Some(AccessibilitySnapshot { root, nodes })
+    }
+
+    fn handle_accessibility_action(&mut self, target_node: u64, action: rabbiz_app_kit::AccessibleAction, _ti: &TextInputCtl) -> AppFrame {
+        use rabbiz_app_kit::AccessibleAction as Action;
+        let Some(tree) = self.accessibility_snapshot() else { return AppFrame::default(); };
+        let Some(node) = tree.nodes.iter().find(|node| node.id == target_node) else { return AppFrame::default(); };
+        if !node.state.enabled || !node.actions.contains(&action) { return AppFrame::default(); }
+        if action == Action::Focus {
+            self.focus_order.set_ids(tree.focusable_ids());
+            let _ = self.focus_order.focus(target_node);
+        } else if action == Action::Activate {
+            let hit = match target_node {
+                10 => Some(Hit::Rescan), 11 => Some(Hit::EmptyAction), 20 => Some(Hit::Chip(Scope::All)),
+                21 => Some(Hit::Chip(Scope::Music)), 22 => Some(Hit::Chip(Scope::Downloads)),
+                300 => Some(Hit::ExpandPlayer), 301 => Some(Hit::MiniToggle), 302 => Some(Hit::MiniNext),
+                400 => Some(Hit::CollapsePlayer), 410 => Some(Hit::Shuffle), 411 => Some(Hit::Prev),
+                412 => Some(Hit::Toggle), 413 => Some(Hit::Next), 414 => Some(Hit::RepeatBtn),
+                id @ 1000.. => Some(Hit::Row((id - 1000) as usize)), _ => None,
+            };
+            if let Some(hit) = hit { self.dispatch(hit); }
+        } else if target_node == 401 && matches!(action, Action::Increment | Action::Decrement) {
+            return AppFrame { dirty: self.adjust_accessible_seek(action == Action::Increment), animating: self.player.has_track(), quit: false };
+        } else { return AppFrame::default(); }
+        if let Some(tree) = self.accessibility_snapshot() { self.focus_order.set_ids(tree.focusable_ids()); }
+        AppFrame { dirty: true, animating: self.player.has_track() || self.expand_anim.is_some(), quit: false }
+    }
+
     fn handle_event(&mut self, event: AppEvent, _ti: &TextInputCtl) -> AppFrame {
         let changed = self.pump();
         let (w, h) = self.vp;
         let mut dirty = changed;
 
         match event {
+            AppEvent::Key { keysym, .. } if matches!(keysym, 0xff09 | 0xfe20) => {
+                let reverse = keysym == 0xfe20;
+                let previous = self.focus_order.focused();
+                if let Some(tree) = self.accessibility_snapshot() {
+                    let ids = tree.focusable_ids();
+                    self.focus_order.set_ids(ids.clone());
+                    if previous.is_some() && self.focus_order.focused() == previous { let _ = self.focus_order.next(reverse); }
+                    else if reverse { if let Some(last) = ids.last() { let _ = self.focus_order.focus(*last); } }
+                }
+                dirty = true;
+            }
+            AppEvent::Key { keysym, .. } if matches!(keysym, 0xff0d | 0xff8d) => {
+                if let Some(id) = self.focus_order.focused() { return self.handle_accessibility_action(id, rabbiz_app_kit::AccessibleAction::Activate, _ti); }
+            }
+            AppEvent::Back => {
+                if self.player_open {
+                    self.close_player();
+                    dirty = true;
+                } else if self.expand_v > 0.0 {
+                    // The collapse is already committed; repeated Back presses do
+                    // not restart its tween, but the player layer is still settling.
+                } else {
+                    self.minimize_pending = true;
+                }
+            }
+            AppEvent::Key { keysym: 0xff51, .. } if self.focus_order.focused() == Some(401) => {
+                dirty |= self.adjust_accessible_seek(false);
+            }
+            AppEvent::Key { keysym: 0xff53, .. } if self.focus_order.focused() == Some(401) => {
+                dirty |= self.adjust_accessible_seek(true);
+            }
             AppEvent::TouchDown { id, pos } => {
                 let hit = self.hit_at(w, h, pos);
                 self.pressed = hit;
@@ -552,6 +712,21 @@ impl AppState for MusicApp {
                     dirty = true;
                 }
             }
+            AppEvent::TouchCancel { id, .. } => {
+                if self.seek_drag.is_some_and(|(did, _)| did == id) {
+                    self.seek_drag = None;
+                    dirty = true;
+                }
+                if self.list_touch == Some(id) {
+                    self.list_touch = None;
+                    self.list_sv.on_touch_cancel();
+                    dirty = true;
+                }
+                if self.pressed.is_some() {
+                    self.pressed = None;
+                    dirty = true;
+                }
+            }
             AppEvent::Scroll { dy, .. } => {
                 if !self.player_open {
                     self.list_sv.scroll_by(dy);
@@ -579,6 +754,10 @@ impl AppState for MusicApp {
         }
     }
 
+    fn take_minimize_request(&mut self) -> bool {
+        std::mem::take(&mut self.minimize_pending)
+    }
+
     fn render(&mut self, canvas: &mut Canvas, theme: &Theme) {
         let changed = self.pump();
         let _ = changed;
@@ -592,6 +771,7 @@ impl AppState for MusicApp {
         // Fully expanded: the player owns the surface, nothing underneath.
         if self.expand_v >= 1.0 {
             self.draw_player(canvas, theme, w, h);
+            self.draw_accessibility_focus(canvas, theme);
             return;
         }
 
@@ -614,7 +794,9 @@ impl AppState for MusicApp {
             let dy = ((1.0 - self.expand_v) * 160.0).round() as i32;
             canvas.blit_scaled(&px, Rect::new(0, dy, w, h), self.expand_v);
         }
+        self.draw_accessibility_focus(canvas, theme);
     }
+
 }
 
 #[cfg(test)]
@@ -682,6 +864,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn accessibility_tree_covers_library_and_player_controls() {
+        let mut app = MusicApp::new();
+        app.tracks = fake_tracks(4);
+        app.player.mpv_ok = true;
+        app.vp = (720, 1600);
+        let tree = app.accessibility_snapshot().unwrap();
+        assert_eq!(tree.validate(), Ok(()));
+        assert!(tree.nodes.iter().any(|n| n.name == "Rescan music library"));
+        assert!(tree.nodes.iter().any(|n| n.name == "Aurora"));
+        let mut empty = MusicApp::new();
+        empty.tracks.clear();
+        let empty_tree = empty.accessibility_snapshot().unwrap();
+        assert!(empty_tree.nodes.iter().any(|n| n.name == "Scan for music"), "{:?}", empty_tree.nodes);
+
+        app.player.current = Some(0);
+        app.player.file_path = app.tracks[0].path.display().to_string();
+        app.player.duration = 180.0;
+        app.player_open = true;
+        let tree = app.accessibility_snapshot().unwrap();
+        assert_eq!(tree.validate(), Ok(()));
+        assert!(tree.nodes.iter().any(|n| n.name == "Playback position"));
+        assert!(tree.nodes.iter().any(|n| n.name == "Play or pause"));
+    }
+
+    #[test]
+    fn keyboard_focus_and_accessibility_activation_share_music_actions() {
+        let mut app = MusicApp::new();
+        app.tracks = fake_tracks(4);
+        app.player.mpv_ok = true;
+        app.vp = (720, 1600);
+        let mut h = rabbiz_app_kit::TestHarness::new(app);
+        let _ = h.render();
+        h.send(AppEvent::Key { keysym: 0xff09, utf8: None });
+        let focused = h.state().focus_order.focused().expect("Tab focuses a control");
+        assert_eq!(h.state().accessibility_snapshot().unwrap().nodes.iter().find(|n| n.id == focused).unwrap().state.focused, true);
+        h.send(AppEvent::Key { keysym: 0xff09, utf8: None });
+        h.send(AppEvent::Key { keysym: 0xff09, utf8: None });
+        assert_eq!(h.state().focus_order.focused(), Some(21));
+        h.send(AppEvent::Key { keysym: 0xff0d, utf8: None });
+        assert_eq!(h.state().scope, Scope::Music);
+    }
+
     fn fake_tracks(n: usize) -> Vec<Track> {
         (0..n)
             .map(|i| Track {
@@ -700,6 +925,27 @@ mod tests {
                 mtime: i as i64,
             })
             .collect()
+    }
+
+    #[test]
+    fn touch_cancel_clears_seek_without_release_commit() {
+        let mut app = MusicApp::new();
+        app.tracks = fake_tracks(4);
+        app.player.mpv_ok = true;
+        app.player.current = Some(0);
+        app.player.file_path = app.tracks[0].path.display().to_string();
+        app.player.duration = 210.0;
+        app.player_open = true;
+        app.expand_v = 1.0;
+        let mut h = rabbiz_app_kit::TestHarness::new(app);
+        let lane = h.state().player_geom(720, 1600).seek_lane;
+        let pos = lane.center();
+
+        h.send(AppEvent::TouchDown { id: 7, pos });
+        assert!(h.state().seek_drag.is_some());
+        assert!(h.cancel_touch(7).is_some());
+        assert_eq!(h.state().seek_drag, None);
+        assert_eq!(h.state().pressed, None);
     }
 
     #[test]
@@ -762,5 +1008,45 @@ mod tests {
         app2.player.file_path = "/m/Music/song_0.mp3".into();
         let mut h2 = rabbiz_app_kit::TestHarness::new(app2);
         h2.save_png(&dir.join("music-after-banner.png")).unwrap();
+    }
+
+
+}
+
+
+#[cfg(test)]
+mod semantic_back_regression_tests {
+    use super::*;
+    use rabbiz_app_kit::TestHarness;
+
+    #[test]
+    fn back_collapses_player_without_stopping_then_minimizes() {
+        let mut app = MusicApp::new();
+        app.tracks = vec![Track {
+            path: PathBuf::from("/m/Music/back-test.mp3"),
+            title: "Back Test".into(),
+            ext: "mp3".into(),
+            folder: crate::library::Folder::Music,
+            subfolder: String::new(),
+            mtime: 0,
+        }];
+        app.player.mpv_ok = true;
+        app.player.current = Some(0);
+        app.player.file_path = app.tracks[0].path.display().to_string();
+        app.player_open = true;
+        app.expand_v = 1.0;
+        let mut h = TestHarness::new(app);
+
+        h.back();
+        assert!(h.state().expand_v < 1.0 || !h.state().player_open);
+        assert_eq!(h.state().player.current, Some(0));
+        assert!(!h.minimize_requested());
+
+        h.state_mut().player_open = false;
+        h.state_mut().expand_v = 0.0;
+        h.back();
+        assert!(h.minimize_requested());
+        assert!(!h.quit_requested());
+        assert_eq!(h.state().player.current, Some(0));
     }
 }

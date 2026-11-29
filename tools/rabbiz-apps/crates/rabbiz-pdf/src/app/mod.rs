@@ -10,6 +10,10 @@ use std::time::Instant;
 
 use de_api::{Pixels, Point, Rect};
 use rabbiz_app_kit::ui;
+use rabbiz_app_kit::{
+    AccessibilitySnapshot, AccessibleAction, AccessibleNode, AccessibleRole, AccessibleState,
+    FocusOrder,
+};
 
 use crate::doc::{self, Doc, DocError, PdfFile};
 use crate::view;
@@ -29,6 +33,57 @@ const THUMB_CACHE_CAP: usize = 64;
 pub(super) const ROW_H: i32 = 72;
 /// Y where the scrollable list/grid starts (below `ui::draw_header`).
 pub(super) const LIST_TOP: i32 = ui::TOP_SAFE + 104;
+const A11Y_ROOT: u64 = 1;
+const A11Y_PICKER_LIST: u64 = 10;
+const A11Y_PICKER_REFRESH: u64 = 11;
+const A11Y_PICKER_RESCAN: u64 = 12;
+const A11Y_ERROR_BACK: u64 = 20;
+const A11Y_ERROR_RETRY: u64 = 21;
+const A11Y_VIEWER_BACK: u64 = 30;
+const A11Y_VIEWER_OVERVIEW: u64 = 31;
+const A11Y_PREV: u64 = 32;
+const A11Y_ZOOM_OUT: u64 = 33;
+const A11Y_ZOOM_RESET: u64 = 34;
+const A11Y_ZOOM_IN: u64 = 35;
+const A11Y_NEXT: u64 = 36;
+const A11Y_OVERVIEW_BACK: u64 = 40;
+const A11Y_FILE_BASE: u64 = 0x4000_0000_0000_0000;
+const A11Y_PAGE_BASE: u64 = 0x2000_0000_0000_0000;
+
+fn path_node_id(base: u64, path: &Path) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in path.to_string_lossy().as_bytes() {
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
+    }
+    base | (hash & !base)
+}
+
+fn a11y_node(
+    id: u64,
+    parent: Option<u64>,
+    role: AccessibleRole,
+    name: impl Into<String>,
+    value: Option<String>,
+    bounds: Rect,
+    enabled: bool,
+    focused: bool,
+    actions: Vec<AccessibleAction>,
+) -> AccessibleNode {
+    AccessibleNode {
+        id,
+        parent,
+        role,
+        name: name.into(),
+        value,
+        bounds,
+        state: AccessibleState {
+            enabled,
+            focused,
+            ..AccessibleState::default()
+        },
+        actions,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Screen {
@@ -228,6 +283,10 @@ pub(super) struct PdfApp {
     pub(super) retry_pressed: bool,
     /// Last path `open_path` was asked to load — the error screen's Retry.
     pub(super) last_path: Option<PathBuf>,
+    /// Semantic Back reached the picker root; consumed once by the runtime.
+    pub(super) minimize_pending: bool,
+    focus_order: FocusOrder,
+    keyboard_focus_visible: bool,
 }
 
 impl PdfApp {
@@ -273,11 +332,372 @@ impl PdfApp {
             rescan_pressed: false,
             retry_pressed: false,
             last_path: None,
+            minimize_pending: false,
+            focus_order: FocusOrder::default(),
+            keyboard_focus_visible: false,
         };
         if let Some(path) = initial {
             app.open_path(&path);
         }
         app
+    }
+
+    fn semantic_snapshot(&self) -> Option<AccessibilitySnapshot> {
+        let mut nodes = vec![a11y_node(
+            A11Y_ROOT,
+            None,
+            AccessibleRole::Window,
+            "PDF",
+            None,
+            Rect::new(0, 0, self.cur_w.max(1), self.cur_h.max(1)),
+            true,
+            false,
+            vec![],
+        )];
+        let focused = self.focus_order.focused();
+        match self.screen {
+            Screen::Picker => {
+                let list = Rect::new(
+                    ui::MARGIN,
+                    LIST_TOP,
+                    self.cur_w - ui::MARGIN * 2,
+                    self.cur_h - ui::BOTTOM_SAFE - LIST_TOP,
+                );
+                nodes.push(a11y_node(
+                    A11Y_PICKER_LIST,
+                    Some(A11Y_ROOT),
+                    AccessibleRole::List,
+                    "PDF documents",
+                    Some(format!("{} documents", self.files.len())),
+                    list,
+                    true,
+                    false,
+                    vec![],
+                ));
+                nodes.push(a11y_node(
+                    A11Y_PICKER_REFRESH,
+                    Some(A11Y_ROOT),
+                    AccessibleRole::Button,
+                    "Refresh PDF list",
+                    None,
+                    crate::app::screens::refresh_rect(self.cur_w.max(1)),
+                    true,
+                    focused == Some(A11Y_PICKER_REFRESH),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+                if self.files.is_empty() {
+                    nodes.push(a11y_node(
+                        A11Y_PICKER_RESCAN,
+                        Some(A11Y_ROOT),
+                        AccessibleRole::Button,
+                        "Rescan Documents and Downloads",
+                        None,
+                        crate::app::screens::state_action_rect(
+                            self.cur_w.max(1),
+                            self.cur_h.max(1),
+                        ),
+                        true,
+                        focused == Some(A11Y_PICKER_RESCAN),
+                        vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                    ));
+                } else {
+                    for (index, file) in self.files.iter().enumerate() {
+                        let y = LIST_TOP + index as i32 * ROW_H - self.picker_scroll as i32;
+                        let id = path_node_id(A11Y_FILE_BASE, &file.path);
+                        nodes.push(a11y_node(
+                            id,
+                            Some(A11Y_PICKER_LIST),
+                            AccessibleRole::ListItem,
+                            file.name.clone(),
+                            Some(format!("{} bytes", file.bytes)),
+                            Rect::new(ui::MARGIN, y, self.cur_w - ui::MARGIN * 2, ROW_H),
+                            true,
+                            focused == Some(id),
+                            vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                        ));
+                    }
+                }
+            }
+            Screen::Error => {
+                let ch = chrome(self.cur_w.max(1), self.cur_h.max(1));
+                nodes.push(a11y_node(
+                    A11Y_ERROR_BACK,
+                    Some(A11Y_ROOT),
+                    AccessibleRole::Button,
+                    "Back to PDF list",
+                    None,
+                    ch.back,
+                    true,
+                    focused == Some(A11Y_ERROR_BACK),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+                if self.last_path.is_some() {
+                    nodes.push(a11y_node(
+                        A11Y_ERROR_RETRY,
+                        Some(A11Y_ROOT),
+                        AccessibleRole::Button,
+                        "Retry opening PDF",
+                        Some(self.error.clone()),
+                        crate::app::screens::state_action_rect(
+                            self.cur_w.max(1),
+                            self.cur_h.max(1),
+                        ),
+                        true,
+                        focused == Some(A11Y_ERROR_RETRY),
+                        vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                    ));
+                }
+            }
+            Screen::Viewer => {
+                let ch = chrome(self.cur_w.max(1), self.cur_h.max(1));
+                nodes.push(a11y_node(
+                    A11Y_VIEWER_BACK,
+                    Some(A11Y_ROOT),
+                    AccessibleRole::Button,
+                    "Back to PDF list",
+                    None,
+                    ch.back,
+                    true,
+                    focused == Some(A11Y_VIEWER_BACK),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+                nodes.push(a11y_node(
+                    A11Y_VIEWER_OVERVIEW,
+                    Some(A11Y_ROOT),
+                    AccessibleRole::Button,
+                    "Open page overview",
+                    None,
+                    ch.grid_btn,
+                    true,
+                    focused == Some(A11Y_VIEWER_OVERVIEW),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+                nodes.push(a11y_node(
+                    50,
+                    Some(A11Y_ROOT),
+                    AccessibleRole::StaticText,
+                    format!("Page {} of {}", self.page + 1, self.page_count()),
+                    Some(format!("{}% zoom", (self.zoom * 100.0).round() as u32)),
+                    ch.content,
+                    true,
+                    false,
+                    vec![],
+                ));
+                for (id, name, rect, enabled) in [
+                    (A11Y_PREV, "Previous page", ch.prev, self.page > 0),
+                    (A11Y_ZOOM_OUT, "Zoom out", ch.zminus, self.zoom_i > 0),
+                    (A11Y_ZOOM_RESET, "Reset zoom", ch.zlabel, self.zoom_i != 0),
+                    (
+                        A11Y_ZOOM_IN,
+                        "Zoom in",
+                        ch.zplus,
+                        self.zoom_i + 1 < view::ZOOM_STEPS.len(),
+                    ),
+                    (
+                        A11Y_NEXT,
+                        "Next page",
+                        ch.next,
+                        self.page + 1 < self.page_count(),
+                    ),
+                ] {
+                    nodes.push(a11y_node(
+                        id,
+                        Some(A11Y_ROOT),
+                        AccessibleRole::Button,
+                        name,
+                        None,
+                        rect,
+                        enabled,
+                        focused == Some(id),
+                        vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                    ));
+                }
+            }
+            Screen::Overview => {
+                let ch = chrome(self.cur_w.max(1), self.cur_h.max(1));
+                let list = overview_view(self.cur_w.max(1), self.cur_h.max(1));
+                nodes.push(a11y_node(
+                    A11Y_OVERVIEW_BACK,
+                    Some(A11Y_ROOT),
+                    AccessibleRole::Button,
+                    "Back to PDF page",
+                    None,
+                    ch.back,
+                    true,
+                    focused == Some(A11Y_OVERVIEW_BACK),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+                nodes.push(a11y_node(
+                    41,
+                    Some(A11Y_ROOT),
+                    AccessibleRole::List,
+                    "PDF pages",
+                    Some(format!("{} pages", self.page_count())),
+                    list,
+                    true,
+                    false,
+                    vec![],
+                ));
+                for index in 0..self.page_count() {
+                    let id = A11Y_PAGE_BASE | index as u64;
+                    if let Some(bounds) =
+                        view::grid_cell(list, index, view::GRID_COLS, self.ov_scroll)
+                    {
+                        nodes.push(a11y_node(
+                            id,
+                            Some(41),
+                            AccessibleRole::ListItem,
+                            format!("Page {}", index + 1),
+                            None,
+                            bounds,
+                            true,
+                            focused == Some(id),
+                            vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                        ));
+                    }
+                }
+            }
+        }
+        let snapshot = AccessibilitySnapshot {
+            root: A11Y_ROOT,
+            nodes,
+        };
+        snapshot.validate().ok()?;
+        Some(snapshot)
+    }
+
+    fn sync_accessibility_focus(&mut self) {
+        if let Some(snapshot) = self.semantic_snapshot() {
+            self.focus_order.set_ids(snapshot.focusable_ids());
+        }
+    }
+
+    fn move_accessibility_focus(&mut self, reverse: bool) -> bool {
+        self.sync_accessibility_focus();
+        let id = if self.keyboard_focus_visible {
+            self.focus_order.next(reverse)
+        } else {
+            self.semantic_snapshot().and_then(|snapshot| {
+                let ids = snapshot.focusable_ids();
+                let id = if reverse {
+                    ids.last().copied()
+                } else {
+                    ids.first().copied()
+                }?;
+                self.focus_order.focus(id).then_some(id)
+            })
+        };
+        let Some(id) = id else { return false };
+        self.keyboard_focus_visible = true;
+        match self.screen {
+            Screen::Picker => {
+                if let Some(index) = self
+                    .files
+                    .iter()
+                    .position(|file| path_node_id(A11Y_FILE_BASE, &file.path) == id)
+                {
+                    let y = LIST_TOP + index as i32 * ROW_H;
+                    let bottom = y + ROW_H;
+                    let scroll = self.picker_scroll as i32;
+                    let top = LIST_TOP + scroll;
+                    let view_bottom = self.cur_h - ui::BOTTOM_SAFE + scroll;
+                    if y < top {
+                        self.picker_scroll = (y - LIST_TOP) as f32;
+                    } else if bottom > view_bottom {
+                        self.picker_scroll = (bottom - (self.cur_h - ui::BOTTOM_SAFE)) as f32;
+                    }
+                    self.picker_scroll =
+                        view::clamp_scroll(self.picker_scroll, self.picker_max_scroll());
+                }
+            }
+            Screen::Overview if id & A11Y_PAGE_BASE == A11Y_PAGE_BASE => {
+                let index = (id & !A11Y_PAGE_BASE) as usize;
+                if let Some(bounds) = view::grid_cell(
+                    overview_view(self.cur_w, self.cur_h),
+                    index,
+                    view::GRID_COLS,
+                    self.ov_scroll,
+                ) {
+                    let list = overview_view(self.cur_w, self.cur_h);
+                    if bounds.y < list.y {
+                        self.ov_scroll = (self.ov_scroll + (bounds.y - list.y) as f32).max(0.0);
+                    } else if bounds.bottom() > list.bottom() {
+                        self.ov_scroll += (bounds.bottom() - list.bottom()) as f32;
+                    }
+                    self.ov_scroll = view::clamp_scroll(self.ov_scroll, self.ov_max_scroll());
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn activate_accessible(&mut self, id: u64) -> bool {
+        match self.screen {
+            Screen::Picker => {
+                if id == A11Y_PICKER_REFRESH || id == A11Y_PICKER_RESCAN {
+                    self.rescan_picker();
+                } else if let Some(index) = self
+                    .files
+                    .iter()
+                    .position(|file| path_node_id(A11Y_FILE_BASE, &file.path) == id)
+                {
+                    self.open_file(index);
+                } else {
+                    return false;
+                }
+            }
+            Screen::Error => match id {
+                A11Y_ERROR_BACK => self.go_picker(),
+                A11Y_ERROR_RETRY => {
+                    if let Some(path) = self.last_path.clone() {
+                        self.open_path(&path);
+                    } else {
+                        return false;
+                    }
+                }
+                _ => return false,
+            },
+            Screen::Viewer => match id {
+                A11Y_VIEWER_BACK => self.go_picker(),
+                A11Y_VIEWER_OVERVIEW => self.enter_overview(),
+                A11Y_PREV => self.nav_action(NavBtn::Prev),
+                A11Y_ZOOM_OUT => self.nav_action(NavBtn::ZoomMinus),
+                A11Y_ZOOM_RESET => self.nav_action(NavBtn::ZoomLabel),
+                A11Y_ZOOM_IN => self.nav_action(NavBtn::ZoomPlus),
+                A11Y_NEXT => self.nav_action(NavBtn::Next),
+                _ => return false,
+            },
+            Screen::Overview => {
+                if id == A11Y_OVERVIEW_BACK {
+                    self.screen = Screen::Viewer;
+                } else if id >= A11Y_PAGE_BASE {
+                    let index = (id & !A11Y_PAGE_BASE) as usize;
+                    if index < self.page_count() {
+                        self.enter_viewer(index);
+                    } else {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn focus_accessible(&mut self, id: u64) -> bool {
+        self.keyboard_focus_visible = self.focus_order.focus(id);
+        self.keyboard_focus_visible
+    }
+
+    fn focus_bounds(&self) -> Option<Rect> {
+        let id = self.focus_order.focused()?;
+        self.semantic_snapshot()?
+            .nodes
+            .into_iter()
+            .find(|node| node.id == id)
+            .map(|node| node.bounds)
     }
 
     // ---------------- document ----------------
@@ -353,6 +773,16 @@ impl PdfApp {
     /// Current chrome opacity 0..=1 (drives every chrome draw).
     pub(super) fn chrome_alpha(&self) -> f32 {
         self.chrome_fade.value().clamp(0.0, 1.0)
+    }
+
+    /// Consume one semantic Back layer. Returns false at the picker root.
+    pub(super) fn system_back(&mut self) -> bool {
+        match self.screen {
+            Screen::Viewer | Screen::Error => self.go_picker(),
+            Screen::Overview => self.screen = Screen::Viewer,
+            Screen::Picker => return false,
+        }
+        true
     }
 
     pub(super) fn go_picker(&mut self) {
@@ -506,8 +936,32 @@ pub fn run(initial: Option<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rabbiz_app_kit::TestHarness;
-    use std::time::Duration;
+    use rabbiz_app_kit::{AppEvent, TestHarness};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn touch_cancel_settles_swipe_without_page_commit() {
+        let mut h = TestHarness::new(PdfApp::new(None));
+        let pos = Point::new(360, 800);
+        h.send(AppEvent::TouchDown { id: 4, pos });
+        h.state_mut().screen = Screen::Viewer;
+        h.state_mut().touch = Some(Touch {
+            id: 4,
+            down: pos,
+            prev: Point::new(pos.x - 120, pos.y),
+            mode: Gesture::Swipe,
+            last_t: Instant::now(),
+            vx: -1.0,
+        });
+        h.state_mut().drag_dx = -120.0;
+        h.state_mut().nav_pressed = Some(NavBtn::Next);
+
+        assert!(h.cancel_touch(4).is_some());
+        assert!(h.state().touch.is_none());
+        assert!(h.state().nav_pressed.is_none());
+        assert!(h.state().settle.is_some());
+        assert_eq!(h.state().page, 0);
+    }
 
     /// Drive picker → viewer → chrome-toggle → overview → back and save PNG
     /// evidence to /tmp/rabbiz-shots/pdf-*.png.
@@ -553,5 +1007,92 @@ mod tests {
         h.save_png(&shots.join("pdf-after-back.png")).unwrap();
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
+mod semantic_back_regression_tests {
+    use super::*;
+    use rabbiz_app_kit::TestHarness;
+
+    #[test]
+    fn back_walks_overview_viewer_picker_then_minimizes() {
+        let mut h = TestHarness::new(PdfApp::new(None));
+        h.state_mut().screen = Screen::Overview;
+        h.back();
+        assert_eq!(h.state().screen, Screen::Viewer);
+        assert!(!h.minimize_requested());
+
+        h.back();
+        assert_eq!(h.state().screen, Screen::Picker);
+        assert!(!h.minimize_requested());
+
+        h.back();
+        assert!(h.minimize_requested());
+        assert!(!h.quit_requested());
+    }
+}
+
+#[cfg(test)]
+mod accessibility_tests {
+    use super::*;
+    use rabbiz_app_kit::{AccessibleActionRequest, AppState, TestHarness, TextInputCtl};
+
+    #[test]
+    fn picker_tree_and_keyboard_focus_include_empty_state_actions() {
+        let mut h = TestHarness::new(PdfApp::new(None));
+        h.state_mut().files.clear();
+        let _ = h.render();
+        let tree = h.accessibility_snapshot().unwrap();
+        assert_eq!(tree.validate(), Ok(()));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|node| node.name == "Refresh PDF list"));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|node| node.name == "Rescan Documents and Downloads"));
+
+        h.key(0xff09, None);
+        let _ = h.render();
+        assert_eq!(h.state().focus_order.focused(), Some(A11Y_PICKER_REFRESH));
+        h.key(0xff09, None);
+        let _ = h.render();
+        assert_eq!(h.state().focus_order.focused(), Some(A11Y_PICKER_RESCAN));
+    }
+
+    #[test]
+    fn viewer_and_error_screens_have_valid_semantics_and_actions() {
+        let mut h = TestHarness::new(PdfApp::new(None));
+        h.state_mut().screen = Screen::Viewer;
+        let _ = h.render();
+        let tree = h.accessibility_snapshot().unwrap();
+        assert_eq!(tree.validate(), Ok(()));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|node| node.name == "Open page overview"));
+        let frame = h.state_mut().handle_accessibility_request(
+            AccessibleActionRequest {
+                target_node: A11Y_VIEWER_OVERVIEW,
+                action: AccessibleAction::Activate,
+                value: None,
+            },
+            &TextInputCtl::default(),
+        );
+        assert!(frame.dirty);
+        assert_eq!(h.state().screen, Screen::Overview);
+
+        h.state_mut().screen = Screen::Error;
+        h.state_mut().error = "Could not open document".into();
+        h.state_mut().last_path = Some(PathBuf::from("/tmp/nonexistent-test.pdf"));
+        let _ = h.render();
+        let tree = h.accessibility_snapshot().unwrap();
+        assert_eq!(tree.validate(), Ok(()));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|node| node.name == "Retry opening PDF"));
     }
 }

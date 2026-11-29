@@ -119,6 +119,9 @@ pub struct HomeModel<'a> {
     /// Current page (0-based) and page count (≥ 1) for the dots.
     pub page: usize,
     pub page_count: usize,
+    /// The active drag is over the remove target; turn the drawer pill into
+    /// an explicit destructive drop affordance.
+    pub removing_app: bool,
 }
 
 impl<'a> HomeModel<'a> {
@@ -135,6 +138,7 @@ impl<'a> HomeModel<'a> {
             dock: &[],
             page: 0,
             page_count: 1,
+            removing_app: false,
         }
     }
 }
@@ -215,6 +219,17 @@ pub fn icon_rect(size: Size, hit: HomeHit, dock_len: usize) -> Option<Rect> {
     }
 }
 
+/// Visible, painted bounds for keyboard and accessibility focus. App icon
+/// bounds match their tiles; the two shell actions use their full hit target.
+#[must_use]
+pub fn focus_rect(size: Size, hit: HomeHit, dock_len: usize) -> Option<Rect> {
+    match hit {
+        HomeHit::Search => Some(search_card(size)),
+        HomeHit::Drawer => Some(drawer_pill(size)),
+        _ => icon_rect(size, hit, dock_len),
+    }
+}
+
 /// Hit-test `pos` against the same geometry [`render`] paints: grid cells,
 /// the search pill, dock slots. Pure — `de-core` calls it on
 /// [`crate::gestures::Gesture::Tap`].
@@ -252,6 +267,8 @@ pub enum DropTarget {
     Grid(usize),
     /// Dock slot (`0..dock slots`).
     Dock(usize),
+    /// Remove from Home and dock by dropping on the Search pill.
+    Remove,
 }
 
 /// Number of dock slots painted for `dock_len` pinned apps.
@@ -265,6 +282,11 @@ pub fn dock_slots(dock_len: usize) -> usize {
 /// grid cell. Pure, shares geometry with [`render`].
 #[must_use]
 pub fn drop_target(size: Size, pos: Point, dock_len: usize) -> Option<DropTarget> {
+    let pill = drawer_pill(size);
+    let remove_zone = Rect::new(pill.x - 28, pill.y - 24, pill.w + 56, pill.h + 48);
+    if remove_zone.contains(pos) {
+        return Some(DropTarget::Remove);
+    }
     let shelf = dock_shelf(size);
     let catch = Rect::new(shelf.x, shelf.y - 40, shelf.w, shelf.h + 40);
     let slots = (dock_len + 1).clamp(1, 6);
@@ -294,6 +316,7 @@ pub fn drop_rect(size: Size, target: DropTarget, dock_len: usize) -> Rect {
     match target {
         DropTarget::Grid(i) => grid_icon(size, grid_cell(size, i)),
         DropTarget::Dock(i) => dock_icon(size, dock_shelf(size), i, (dock_len + 1).clamp(1, 6)),
+        DropTarget::Remove => drawer_pill(size),
     }
 }
 
@@ -394,7 +417,14 @@ pub fn render_with_hidden(
         color: on_wp,
         ..text::LabelStyle::default()
     };
-    chrome::draw(&mut c, m.clock, &clock_style, g.clock_xy.0, g.clock_xy.1, None);
+    chrome::draw(
+        &mut c,
+        m.clock,
+        &clock_style,
+        g.clock_xy.0,
+        g.clock_xy.1,
+        None,
+    );
     if !m.date.is_empty() {
         let date_style = text::LabelStyle {
             size: 30.0,
@@ -462,17 +492,40 @@ pub fn render_with_hidden(
 
     // Small "Search" pill above the dock (opens the drawer).
     let pill = drawer_pill(size);
-    c.fill_rounded_rect(pill, tokens::RADIUS_PILL, t.glass);
+    c.fill_rounded_rect(
+        pill,
+        tokens::RADIUS_PILL,
+        if m.removing_app { t.danger } else { t.glass },
+    );
     chrome::draw_ink_centered(
         &mut c,
-        "\u{e8b6}",
-        &text::LabelStyle::icon(28.0, t.accent),
+        if m.removing_app {
+            "\u{e872}"
+        } else {
+            "\u{e8b6}"
+        },
+        &text::LabelStyle::icon(
+            28.0,
+            if m.removing_app {
+                t.text_on_accent
+            } else {
+                t.accent
+            },
+        ),
         Rect::new(pill.x + 22, pill.y, 40, pill.h),
     );
     chrome::draw(
         &mut c,
-        s.get("home.search_pill"),
-        &style::body(t.text),
+        s.get(if m.removing_app {
+            "home.remove_from_home"
+        } else {
+            "home.search_pill"
+        }),
+        &style::body(if m.removing_app {
+            t.text_on_accent
+        } else {
+            t.text
+        }),
         pill.x + 72,
         pill.y + 11,
         None,
@@ -542,7 +595,10 @@ mod tests {
         }
         assert_eq!(dock_slots(0), 0);
         assert_eq!(dock_slots(7), 6);
-        assert_eq!(dock_icon(Size::new(720, 1600), shelf, 0, 1).x + DOCK_ICON / 2, 360);
+        assert_eq!(
+            dock_icon(Size::new(720, 1600), shelf, 0, 1).x + DOCK_ICON / 2,
+            360
+        );
     }
 
     #[test]
@@ -551,15 +607,26 @@ mod tests {
         let screen = Rect::new(0, 0, size.w, size.h);
         let dock = dock_shelf(size);
         let band_end = grid_band_y(size) + grid_band_h(size);
-        assert!(band_end <= dock.y, "grid {band_end} must clear the dock {}", dock.y);
+        assert!(
+            band_end <= dock.y,
+            "grid {band_end} must clear the dock {}",
+            dock.y
+        );
         assert!(dots_y(size) + 12 <= size.h);
         for i in 0..PAGE_SIZE {
             let cell = grid_cell(size, i);
             assert!(screen.contains(cell.origin()) && cell.x + cell.w <= size.w);
             let c = cell.center();
-            assert_eq!(hit_test(size, c, PAGE_SIZE, 4), Some(HomeHit::Grid(i)), "cell {i}");
+            assert_eq!(
+                hit_test(size, c, PAGE_SIZE, 4),
+                Some(HomeHit::Grid(i)),
+                "cell {i}"
+            );
             let icon = icon_rect(size, HomeHit::Grid(i), 4).unwrap();
-            assert_eq!(drop_target(size, icon.center(), 4), Some(DropTarget::Grid(i)));
+            assert_eq!(
+                drop_target(size, icon.center(), 4),
+                Some(DropTarget::Grid(i))
+            );
         }
         let (card, pill) = (search_card(size), drawer_pill(size));
         assert_eq!(hit_test(size, card.center(), 16, 4), Some(HomeHit::Search));
@@ -573,7 +640,12 @@ mod tests {
                 assert_eq!(hit_test(size, c, 16, n), Some(HomeHit::Dock(i)));
             }
         }
-        let px = render(size, &Strings::default(), &tokens::DEFAULT, &HomeModel::demo("09:41", &[]));
+        let px = render(
+            size,
+            &Strings::default(),
+            &tokens::DEFAULT,
+            &HomeModel::demo("09:41", &[]),
+        );
         assert_eq!(px.size, size);
     }
 
@@ -621,6 +693,15 @@ mod tests {
             drop_target(size, Point::new(690, y), 6),
             Some(DropTarget::Dock(5))
         );
+        assert_eq!(
+            drop_target(size, drawer_pill(size).center(), 4),
+            Some(DropTarget::Remove)
+        );
+        let landscape = Size::new(1600, 720);
+        assert_eq!(
+            drop_target(landscape, drawer_pill(landscape).center(), 4),
+            Some(DropTarget::Remove)
+        );
         // Above the dock's catch zone, outside the grid: nothing.
         assert_eq!(drop_target(size, Point::new(360, 100), 4), None);
         // The rect of a target is where hit_test finds the same icon.
@@ -642,6 +723,22 @@ mod tests {
             &px.data[(px.size.w as usize - 1) * 4..px.size.w as usize * 4],
             &[0, 0, 0, 0]
         );
+    }
+
+    #[test]
+    fn remove_target_changes_the_search_pill_into_a_clear_action() {
+        let size = Size::new(720, 1600);
+        let normal = render(
+            size,
+            &Strings::default(),
+            &tokens::DEFAULT,
+            &HomeModel::demo("09:41", &[]),
+        );
+        let mut removing = HomeModel::demo("09:41", &[]);
+        removing.removing_app = true;
+        let remove = render(size, &Strings::default(), &tokens::DEFAULT, &removing);
+        assert_ne!(normal.data, remove.data);
+        assert_eq!(remove.size, size);
     }
 
     #[test]
@@ -692,5 +789,20 @@ mod tests {
         );
         // Wallpaper beside the pill hits nothing.
         assert_eq!(hit_test(size, Point::new(100, 1330), 16, 4), None);
+    }
+
+    #[test]
+    fn keyboard_focus_bounds_activate_the_same_home_controls() {
+        let size = Size::new(720, 1600);
+        for hit in [
+            HomeHit::Search,
+            HomeHit::Grid(0),
+            HomeHit::Drawer,
+            HomeHit::Dock(0),
+        ] {
+            let rect = focus_rect(size, hit, 4).expect("focusable home control has visible bounds");
+            assert!(rect.w > 0 && rect.h > 0);
+            assert_eq!(hit_test(size, rect.center(), 16, 4), Some(hit));
+        }
     }
 }

@@ -42,6 +42,9 @@ pub(super) struct FrameParts<'a> {
     pub(super) space: &'a mut smithay::desktop::Space<smithay::desktop::Window>,
     pub(super) shell_tex: &'a mut Option<Box<dyn std::any::Any>>,
     pub(super) shell_px: &'a mut Option<de_api::Pixels>,
+    pub(super) app_status_tex: &'a mut Option<Box<dyn std::any::Any>>,
+    pub(super) app_status_px: &'a Option<de_api::Pixels>,
+    pub(super) app_status_bar_visible: bool,
     pub(super) gesture_bar: &'a mut Option<Box<dyn std::any::Any>>,
     pub(super) theme: &'a de_design::tokens::Theme,
     pub(super) output: &'a de_backend::drm::OutputGeometry,
@@ -50,6 +53,7 @@ pub(super) struct FrameParts<'a> {
     pub(super) primary_composite: &'a mut u64,
     pub(super) direct_scanout: &'a mut u64,
     pub(super) foreground: crate::state::Foreground,
+    pub(super) immersive: bool,
     pub(super) morph: &'a mut Option<WindowMorph>,
     pub(super) home: &'a mut crate::home_ui::HomeUi,
     pub(super) panel: &'a mut crate::panel_ui::PanelUi,
@@ -200,12 +204,17 @@ where
     }
     // Home status chrome is part of the shell backdrop, under layer-shell surfaces.
     if let Some(px) = de.media.surface_px.as_ref() {
-        if de.media.surface_tex.is_none() || de.media.surface_tex_generation != de.media.surface_generation {
+        if de.media.surface_tex.is_none()
+            || de.media.surface_tex_generation != de.media.surface_generation
+        {
             de.media.surface_tex = upload_any(renderer, px);
             de.media.surface_tex_generation = de.media.surface_generation;
         }
         if let Some(tex) = texture_buffer::<R>(de.media.surface_tex.as_ref()) {
-            let r = de.media.rect(de_api::Size::new(de.output.width as i32, de.output.height as i32));
+            let r = de.media.rect(de_api::Size::new(
+                de.output.width as i32,
+                de.output.height as i32,
+            ));
             backdrop.push(DeElement::from(tex_el::<R>(
                 tex,
                 Point::<f64, Physical>::from((f64::from(r.x), f64::from(r.y))),
@@ -225,7 +234,10 @@ where
         if std::env::var_os("DE_DISMISS_DEBUG").is_some() {
             eprintln!(
                 "render: recents branch cards={} lift={:?}",
-                de.navigation.recents_layers.as_ref().map_or(0, |l| l.cards.len()),
+                de.navigation
+                    .recents_layers
+                    .as_ref()
+                    .map_or(0, |l| l.cards.len()),
                 de.recents_lift
             );
         }
@@ -314,12 +326,27 @@ where
     stack.extend_front_to_back(de_api::DisplayArea::App, backdrop);
 
     // Gesture bar in SystemBars (above App/Home, below Shade/Keyguard/Cursor).
+    if show_app && de.app_status_bar_visible {
+        if de.app_status_tex.is_none() {
+            if let Some(px) = de.app_status_px.as_ref() {
+                *de.app_status_tex = upload_any(renderer, px);
+            }
+        }
+        if let Some(tex) = texture_buffer::<R>(de.app_status_tex.as_ref()) {
+            stack.push(
+                de_api::DisplayArea::SystemBars,
+                DeElement::from(tex_el::<R>(tex, Point::<f64, Physical>::from((0.0, 0.0)))),
+            );
+        }
+    }
     let bar_y = f64::from(de.output.height) - f64::from(de_ui::chrome::NAV_H);
-    if let Some(tex) = texture_buffer::<R>(de.gesture_bar.as_ref()) {
-        stack.push(
-            de_api::DisplayArea::SystemBars,
-            DeElement::from(tex_el::<R>(tex, Point::<f64, Physical>::from((0.0, bar_y)))),
-        );
+    if crate::composite::should_show_gesture_bar(show_app, de.immersive) {
+        if let Some(tex) = texture_buffer::<R>(de.gesture_bar.as_ref()) {
+            stack.push(
+                de_api::DisplayArea::SystemBars,
+                DeElement::from(tex_el::<R>(tex, Point::<f64, Physical>::from((0.0, bar_y)))),
+            );
+        }
     }
 
     // Back-edge indicator and screenshot feedback in Overlay.
@@ -1048,7 +1075,10 @@ fn push_home_layers<R: ImportAll>(
         if let Some(tex) = texture_buffer::<R>(h.page_tex.get(&p)) {
             elements.push(DeElement::from(tex_el::<R>(
                 tex,
-                Point::<f64, Physical>::from((f64::from(x), f64::from(de_ui::home::grid_band_y(size)))),
+                Point::<f64, Physical>::from((
+                    f64::from(x),
+                    f64::from(de_ui::home::grid_band_y(size)),
+                )),
             )));
         }
     }

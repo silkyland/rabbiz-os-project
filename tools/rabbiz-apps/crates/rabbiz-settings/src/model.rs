@@ -379,9 +379,8 @@ pub fn pct(f: f32) -> String {
     format!("{}%", (f.clamp(0.0, 1.0) * 100.0).round() as i32)
 }
 
-/// Lay out the whole settings list in content space (y starts at `top`),
-/// then translate by `-scroll` into viewport space. Returns the placed rows
-/// and the total content height (for scroll clamping).
+/// Lay out the visible settings list in viewport space. This is the rendering
+/// and touch-hit path; rows outside the viewport are clipped away.
 ///
 /// `query` filters preference rows by title (case-insensitive substring);
 /// when non-empty, expansions and footer notes are skipped and sections
@@ -394,6 +393,34 @@ pub fn layout(
     open: &Open,
     f: &Facts,
     query: &str,
+) -> (Vec<Placed>, i32) {
+    layout_impl(size, top, scroll, open, f, query, true)
+}
+
+/// Lay out every control on the active settings screen in viewport-space
+/// coordinates, including rows currently scrolled outside the viewport.
+/// Accessibility traversal uses this so keyboard focus can move through the
+/// whole active screen and then scroll the focused row back into view.
+#[must_use]
+pub fn layout_all(
+    size: Size,
+    top: i32,
+    scroll: i32,
+    open: &Open,
+    f: &Facts,
+    query: &str,
+) -> (Vec<Placed>, i32) {
+    layout_impl(size, top, scroll, open, f, query, false)
+}
+
+fn layout_impl(
+    size: Size,
+    top: i32,
+    scroll: i32,
+    open: &Open,
+    f: &Facts,
+    query: &str,
+    clip_to_viewport: bool,
 ) -> (Vec<Placed>, i32) {
     let cw = (size.w - ui::MARGIN * 2).max(0);
     let x = ui::MARGIN;
@@ -896,7 +923,7 @@ pub fn layout(
         .into_iter()
         .filter_map(|it| {
             let vr = Rect::new(it.r.x, it.r.y - scroll, it.r.w, it.r.h);
-            (vr.y + vr.h >= vis_top && vr.y <= vis_bot).then_some(Placed {
+            (!clip_to_viewport || (vr.y + vr.h >= vis_top && vr.y <= vis_bot)).then_some(Placed {
                 rect: vr,
                 view: it.view,
                 hit: it.hit,

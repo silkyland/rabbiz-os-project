@@ -53,8 +53,23 @@ use smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 use smithay::wayland::xdg_foreign::XdgForeignState;
 use smithay::wayland::xdg_system_bell::XdgSystemBellState;
+
+pub(crate) const MOCK_NOTIFICATION_BASE: u32 = 10_000;
 use smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager;
 use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
+
+pub(crate) fn system_bar_insets(immersive: bool) -> de_api::EdgeInsets {
+    if immersive {
+        de_api::EdgeInsets::ZERO
+    } else {
+        de_api::EdgeInsets::new(
+            de_ui::chrome::STATUS_H,
+            0,
+            de_design::tokens::GESTURE_BAR_HEIGHT,
+            0,
+        )
+    }
+}
 
 /// Free CMA below which `auto` picks the software renderer (plan Decision 2).
 const CMA_FLOOR_KB: u64 = 96 * 1024;
@@ -220,6 +235,11 @@ pub struct De {
     /// `TextureBuffer<R::TextureId>` boxed — the active renderer variant
     /// always matches (re-uploaded on renderer init and on change).
     pub shell_tex: Option<Box<dyn std::any::Any>>,
+    /// Compositor-owned status bar for an app foreground, separate from the app buffer.
+    pub app_status_tex: Option<Box<dyn std::any::Any>>,
+    pub app_status_px: Option<de_api::Pixels>,
+    pub(crate) app_status_cache:
+        Option<(de_ui::chrome::StatusInfo, de_design::tokens::Theme)>,
     /// Gesture-bar overlay texture (static).
     pub gesture_bar: Option<Box<dyn std::any::Any>>,
     /// Last minute rendered into the shell frame (re-raster on change).
@@ -257,6 +277,12 @@ pub struct De {
     pub touch_as_pointer: bool,
     /// Current home page index.
     pub home_page: usize,
+    /// Focused Home control for keyboard and screen-reader navigation.
+    pub(crate) home_focus: Option<de_ui::home::HomeHit>,
+    /// Focused Drawer control for keyboard and screen-reader navigation.
+    pub(crate) drawer_focus: Option<u64>,
+    /// Focused Quick Settings control for keyboard and screen-reader navigation.
+    pub(crate) quick_focus: Option<u64>,
     /// desktop-id → spawn → first toplevel bookkeeping + timeout.
     pub launch: crate::launch::LaunchTracker,
     pub(crate) morph: Option<crate::morph::WindowMorph>,
@@ -271,6 +297,10 @@ pub struct De {
     pub(crate) theme: de_design::tokens::Theme,
     /// Shell i18n catalog (LANG-derived).
     pub strings: de_ui::i18n::Strings,
+    /// Language currently highlighted in the first-run picker.
+    pub first_run_locale: de_ui::i18n::Locale,
+    /// Whether the most recent first-run save failed.
+    pub first_run_save_error: bool,
     /// Shell frame needs re-raster (nav/status/page/prefs changed).
     pub shell_dirty: bool,
     /// Latest rasterized shell frame (uploaded lazily by the frame pump).
@@ -407,15 +437,19 @@ pub fn cma_free_kb() -> u64 {
 }
 
 /// Shell locale from `LANG` (falls back to English).
-fn shell_locale() -> de_ui::i18n::Locale {
+fn session_locale() -> de_ui::i18n::Locale {
     let lang = std::env::var("LANG").unwrap_or_default();
     let code = lang.split(['.', '_']).next().unwrap_or("en");
     de_ui::i18n::Locale::from_code(code)
 }
 
 /// Catalog scan locales: Thai first when the shell is Thai.
-pub(crate) fn shell_locales_vec() -> Vec<String> {
-    match shell_locale() {
+pub(crate) fn shell_locale_for(language: Option<&str>) -> de_ui::i18n::Locale {
+    language.map_or_else(session_locale, de_ui::i18n::Locale::from_code)
+}
+
+pub(crate) fn shell_locales_vec_for(language: Option<&str>) -> Vec<String> {
+    match shell_locale_for(language) {
         de_ui::i18n::Locale::Th => vec!["th".into(), "en".into()],
         de_ui::i18n::Locale::En => vec!["en".into()],
     }
@@ -459,7 +493,32 @@ pub fn init(flags: &Flags, display: &mut Display<De>) -> Result<De, InitError> {
     let motion_clock =
         de_paint::animation::AnimationClock::with_motion(scheme, reduced_motion, false)
             .for_form_factor(form_factor);
-    let app_prefs = de_apps::prefs::AppPrefs::load();
+    let mut app_prefs = de_apps::prefs::AppPrefs::load();
+    let first_run_locale = shell_locale_for(app_prefs.prefs().language.as_deref());
+    let catalog =
+        de_apps::catalog::Catalog::scan(&shell_locales_vec_for(Some(first_run_locale.code())));
+    if !app_prefs.prefs().home_layout_initialized {
+        let prefs = app_prefs.prefs();
+        let docked: Vec<String> = prefs
+            .dock
+            .iter()
+            .filter_map(|id| catalog.find(id))
+            .map(|entry| entry.id.clone())
+            .collect();
+        let mut migrated_grid: Vec<String> = prefs
+            .home_order
+            .iter()
+            .filter_map(|id| catalog.find(id))
+            .map(|entry| entry.id.clone())
+            .filter(|id| !docked.contains(id))
+            .collect();
+        for entry in catalog.all() {
+            if !docked.contains(&entry.id) && !migrated_grid.contains(&entry.id) {
+                migrated_grid.push(entry.id.clone());
+            }
+        }
+        app_prefs.initialize_home_layout(&migrated_grid);
+    }
     let start_locked = should_start_locked(&app_prefs.prefs().lock_method);
     let theme = if app_prefs.prefs().theme_mode.trim() == "dark" {
         de_design::tokens::DARK
@@ -776,6 +835,9 @@ pub fn init(flags: &Flags, display: &mut Display<De>) -> Result<De, InitError> {
 
         needs_present: true,
         shell_tex: None,
+        app_status_tex: None,
+        app_status_px: None,
+        app_status_cache: None,
         gesture_bar: None,
         shell_minute: u64::MAX,
         meta_cache: None,
@@ -786,7 +848,10 @@ pub fn init(flags: &Flags, display: &mut Display<De>) -> Result<De, InitError> {
         nav: {
             let mut n = de_ui::nav::Nav::new();
             n.booted();
-            n.unlock(); // → Home; lock/unlock lands with M4.
+            n.unlock(); // Home remains beneath the compositor-owned keyguard.
+            if !app_prefs.prefs().first_run_complete {
+                n.current = de_ui::nav::Screen::FirstRun;
+            }
             n
         },
         foreground: Foreground::Shell,
@@ -799,14 +864,19 @@ pub fn init(flags: &Flags, display: &mut Display<De>) -> Result<De, InitError> {
         touch_claimed: false,
         touch_as_pointer: false,
         home_page: 0,
+        home_focus: None,
+        drawer_focus: None,
+        quick_focus: None,
         launch: crate::launch::LaunchTracker::new(),
         morph: None,
         motion_clock,
         launch_error: None,
-        catalog: de_apps::catalog::Catalog::scan(&shell_locales_vec()),
+        catalog,
         app_prefs,
         theme,
-        strings: de_ui::i18n::Strings::load(shell_locale()),
+        strings: de_ui::i18n::Strings::load(first_run_locale),
+        first_run_locale,
+        first_run_save_error: false,
         shell_dirty: true,
         shell_px: None,
         wallpaper: None,
@@ -832,12 +902,7 @@ pub fn init(flags: &Flags, display: &mut Display<De>) -> Result<De, InitError> {
         last_hun_notif_id: 0,
         lifecycle: de_system::lifecycle::LifecycleManager::default(),
         insets: de_api::WindowInsets {
-            system_bars: de_api::EdgeInsets::new(
-                de_ui::chrome::STATUS_H,
-                0,
-                de_design::tokens::GESTURE_BAR_HEIGHT,
-                0,
-            ),
+            system_bars: system_bar_insets(false),
             cutout: de_api::EdgeInsets::ZERO,
             ime: de_api::EdgeInsets::ZERO,
         },
@@ -857,12 +922,14 @@ pub fn init(flags: &Flags, display: &mut Display<De>) -> Result<De, InitError> {
         } else {
             None
         },
-        next_mock_notif_id: 10_000,
+        next_mock_notif_id: MOCK_NOTIFICATION_BASE,
         cached_battery: de_api::services::BatteryState::default(),
         cached_privacy: de_api::services::PrivacyState::default(),
         tray_watcher: de_system::tray::StatusNotifierWatcher::start(),
         xwm: None,
-        xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<De>(&display.handle()),
+        xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<De>(
+            &display.handle(),
+        ),
         xwayland_display: None,
         desktop_drag: None,
     })
@@ -871,7 +938,48 @@ pub fn init(flags: &Flags, display: &mut Display<De>) -> Result<De, InitError> {
 /// Whether the compositor must start on the lock screen before the first frame.
 #[must_use]
 pub(crate) fn should_start_locked(lock_method: &str) -> bool {
-    lock_method.trim() != "swipe"
+    // Every configured lock mode gets a visible keyguard. `swipe` is the
+    // no-credential mode; it still requires the user to perform the unlock
+    // gesture instead of exposing Home immediately after boot.
+    let _ = lock_method;
+    true
+}
+
+/// Validated session-only emulator device description.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EmulatedDeviceSpec {
+    pub native: de_api::Size,
+    pub form_factor: de_design::motion::FormFactor,
+    pub orientation: de_api::Orientation,
+}
+
+/// Validate the emulator device IPC payload. The bounds intentionally match
+/// `ctl virtual-output`; unlike that mirror/DeX command, the form factor is
+/// explicit so a landscape phone never becomes Desktop Mode by aspect ratio.
+pub(crate) fn validate_emulated_device(
+    native_width: u32,
+    native_height: u32,
+    form_factor: &str,
+    orientation: &str,
+) -> Result<EmulatedDeviceSpec, String> {
+    if !(320..=7680).contains(&native_width) || !(320..=4320).contains(&native_height) {
+        return Err("emulated device dimensions out of range".into());
+    }
+    let form_factor = match form_factor {
+        "handset" => de_design::motion::FormFactor::Handset,
+        "tablet" => de_design::motion::FormFactor::Tablet,
+        other => return Err(format!("unknown emulated device form factor '{other}'")),
+    };
+    let orientation = match orientation {
+        "portrait" => de_api::Orientation::Portrait,
+        "landscape_ccw" => de_api::Orientation::LandscapeCcw,
+        other => return Err(format!("unknown emulated device orientation '{other}'")),
+    };
+    Ok(EmulatedDeviceSpec {
+        native: de_api::Size::new(native_width as i32, native_height as i32),
+        form_factor,
+        orientation,
+    })
 }
 
 impl De {
@@ -956,20 +1064,43 @@ impl De {
             return;
         }
         self.immersive = enabled;
-        self.insets.system_bars = if enabled {
-            de_api::EdgeInsets::ZERO
-        } else {
-            de_api::EdgeInsets::new(
-                de_ui::chrome::STATUS_H,
-                0,
-                de_design::tokens::GESTURE_BAR_HEIGHT,
-                0,
-            )
-        };
+        self.insets.system_bars = system_bar_insets(enabled);
         self.reconfigure_windows_for_mode();
         self.sync_layer_insets();
         self.shell_dirty = true;
         self.needs_present = true;
+    }
+
+    /// Select the session-only emulated handset/tablet panel and orientation.
+    ///
+    /// This deliberately bypasses `set_rotation_mode`: emulator presets are
+    /// host-controlled session state and must not overwrite the guest user's
+    /// persisted rotation preference. The actual output, input, cache and
+    /// window updates still go through the normal [`De::apply_orientation`]
+    /// path so the virtual frame and injected coordinate spaces stay aligned.
+    pub(crate) fn set_emulated_device(
+        &mut self,
+        native_width: u32,
+        native_height: u32,
+        form_factor: &str,
+        orientation: &str,
+    ) -> Result<(), String> {
+        if self.compositor.is_some() {
+            return Err("emulated device selection is only supported on virtual backend".into());
+        }
+        let spec = validate_emulated_device(native_width, native_height, form_factor, orientation)?;
+
+        self.desktop_mode = false;
+        self.pre_desktop_rotation = None;
+        self.default_form_factor = spec.form_factor;
+        self.motion_clock.set_form_factor(spec.form_factor);
+        self.rotation.native = spec.native;
+        self.rotation.policy = de_api::RotationPolicy {
+            auto: false,
+            locked: spec.orientation,
+        };
+        self.apply_orientation(spec.orientation);
+        Ok(())
     }
 
     /// Resize the virtual output (e.g., 1920×1080 for `rabbiz-mirror` DeX-on-PC).
@@ -1123,9 +1254,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn should_start_locked_for_any_non_swipe_method() {
-        assert!(!should_start_locked("swipe"));
-        assert!(!should_start_locked(" swipe "));
+    fn system_bar_insets_reserve_the_compositor_status_bar() {
+        let visible = system_bar_insets(false);
+        assert_eq!(visible.top, de_ui::chrome::STATUS_H);
+        assert_eq!(visible.bottom, de_design::tokens::GESTURE_BAR_HEIGHT);
+        assert_eq!(system_bar_insets(true), de_api::EdgeInsets::ZERO);
+    }
+
+    #[test]
+    fn every_lock_method_starts_on_the_keyguard() {
+        assert!(should_start_locked("swipe"));
+        assert!(should_start_locked(" swipe "));
         assert!(should_start_locked("pin"));
         assert!(should_start_locked("passphrase"));
         assert!(should_start_locked("biometric"));
@@ -1133,13 +1272,47 @@ mod tests {
     }
 
     #[test]
-    fn fresh_de_with_pin_starts_locked_before_any_input() {
+    fn fresh_de_with_swipe_starts_locked_before_any_input() {
         let mut lock = crate::lock_ui::LockUi::default();
         assert!(!lock.shown());
-        if should_start_locked("pin") {
+        if should_start_locked("swipe") {
             lock.open();
         }
         assert!(lock.shown());
         assert!(!lock.is_unlocking());
+    }
+
+    #[test]
+    fn emulated_device_validation_accepts_exact_handset_tablet_contract() {
+        let phone = validate_emulated_device(720, 1600, "handset", "landscape_ccw")
+            .expect("valid handset preset");
+        assert_eq!(phone.native, de_api::Size::new(720, 1600));
+        assert_eq!(phone.form_factor, de_design::motion::FormFactor::Handset);
+        assert_eq!(phone.orientation, de_api::Orientation::LandscapeCcw);
+        assert_eq!(
+            phone.orientation.logical_size(phone.native),
+            de_api::Size::new(1600, 720)
+        );
+
+        let tablet = validate_emulated_device(1600, 2560, "tablet", "portrait")
+            .expect("valid tablet preset");
+        assert_eq!(tablet.form_factor, de_design::motion::FormFactor::Tablet);
+        assert_eq!(
+            tablet.orientation.logical_size(tablet.native),
+            de_api::Size::new(1600, 2560)
+        );
+    }
+
+    #[test]
+    fn emulated_device_validation_rejects_bad_bounds_form_factor_and_orientation() {
+        for (w, h) in [(319, 1600), (7681, 1600), (720, 319), (720, 4321), (0, 0)] {
+            assert!(
+                validate_emulated_device(w, h, "handset", "portrait").is_err(),
+                "accepted invalid dimensions {w}x{h}"
+            );
+        }
+        assert!(validate_emulated_device(720, 1600, "desktop", "portrait").is_err());
+        assert!(validate_emulated_device(720, 1600, "handset", "landscape_cw").is_err());
+        assert!(validate_emulated_device(720, 1600, "handset", "portrait_flipped").is_err());
     }
 }

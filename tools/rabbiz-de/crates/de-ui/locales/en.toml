@@ -16,8 +16,14 @@ fingerprint_hint = "Touch rear sensor to unlock"
 more_notifications = "+{n} more"
 
 [home]
+title = "Home"
+app_grid = "Home apps"
+pinned_apps = "Pinned apps"
+open_search = "Open app and web search"
+open_drawer = "Open the app drawer"
 search_pill = "Search"
 search_hint = "Search apps and more"
+remove_from_home = "Remove from Home"
 
 [drawer]
 title = "All apps"
@@ -92,6 +98,7 @@ close_app = "Close"
 title = "Welcome"
 language = "Language"
 finish = "Get started"
+save_error = "Could not save setup. Try again."
 
 [settings]
 title = "Settings"
@@ -114,4 +121,6 @@ charging = "Charging"
 [menu]
 wallpaper = "Change wallpaper"
 settings = "Settings"
+add_to_home = "Add to Home"
+remove_from_home = "Remove from Home"
 lock = "Lock screen"

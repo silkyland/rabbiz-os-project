@@ -10,7 +10,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use de_api::Size;
@@ -619,6 +619,7 @@ impl De {
                     },
                 );
             }
+            self.panels.mark_content_stale();
             self.lock.stale = true;
             self.meta_cache = None;
             self.shell_dirty = true;
@@ -691,6 +692,27 @@ impl De {
         }
     }
 
+    /// Persist and immediately apply a light/dark theme mode.
+    ///
+    /// Prefs are the live authority for app-kit's watcher; the sibling mode
+    /// file is the legacy startup mirror. The two writes cannot be one
+    /// filesystem transaction, so this writes the mirror first, commits prefs
+    /// atomically second, and rolls the mirror back if the prefs commit fails.
+    fn set_theme_mode(&mut self, mode: &str) -> Result<&'static str, String> {
+        let mode = validate_theme_mode(mode)?;
+        let next = persist_theme_mode(self.app_prefs.prefs(), mode)?;
+        self.app_prefs = de_apps::prefs::AppPrefs::wrap(next);
+        self.theme = de_design::theme::theme_for(mode);
+        self.osd_fx.mark_stale();
+        self.hun_fx.mark_stale();
+        self.gesture_bar = None;
+        self.meta_cache = None;
+        self.lock.stale = true;
+        self.shell_dirty = true;
+        self.needs_present = true;
+        Ok(mode)
+    }
+
     fn dispatch_ctl(&mut self, id: u64, cmd: IpcCommand) -> IpcResponse {
         if let Err(err) = check_ipc_permission(
             self.locked() || self.is_session_locked(),
@@ -734,7 +756,10 @@ impl De {
                 IpcResponse::ok(id, None)
             }
             IpcCommand::ReloadApps => {
-                self.catalog = de_apps::catalog::Catalog::scan(&crate::state::shell_locales_vec());
+                self.catalog =
+                    de_apps::catalog::Catalog::scan(&crate::state::shell_locales_vec_for(
+                        self.app_prefs.prefs().language.as_deref(),
+                    ));
                 self.icon_cache.clear();
                 self.home_ui.invalidate();
                 self.shell_dirty = true;
@@ -802,11 +827,37 @@ impl De {
             }
             IpcCommand::SetImmersive { enabled } => {
                 self.set_immersive(enabled);
-                IpcResponse::ok(
-                    id,
-                    Some(serde_json::json!({ "immersive": self.immersive })),
-                )
+                IpcResponse::ok(id, Some(serde_json::json!({ "immersive": self.immersive })))
             }
+            IpcCommand::SetEmulatedDevice {
+                native_width,
+                native_height,
+                form_factor,
+                orientation,
+            } => match self.set_emulated_device(
+                native_width,
+                native_height,
+                &form_factor,
+                &orientation,
+            ) {
+                Ok(()) => IpcResponse::ok(
+                    id,
+                    Some(serde_json::json!({
+                        "width": self.output.width,
+                        "height": self.output.height,
+                        "native_width": self.rotation.native.w,
+                        "native_height": self.rotation.native.h,
+                        "desktop_mode": self.desktop_mode,
+                        "form_factor": self.form_factor_name(),
+                        "orientation": self.rotation.current.name(),
+                    })),
+                ),
+                Err(e) => IpcResponse::err(id, e),
+            },
+            IpcCommand::SetThemeMode { theme_mode } => match self.set_theme_mode(&theme_mode) {
+                Ok(mode) => IpcResponse::ok(id, Some(serde_json::json!({ "theme_mode": mode }))),
+                Err(e) => IpcResponse::err(id, e),
+            },
             IpcCommand::SetVirtualOutput { width, height } => {
                 match self.set_virtual_output(width, height) {
                     Ok(()) => IpcResponse::ok(
@@ -875,7 +926,9 @@ impl De {
             self.osk = None;
         }
         let time_ms = std::time::Duration::from(self.clock.now()).as_millis() as u32;
-        self.inject_key(keycode, pressed, time_ms);
+        // The ctl/viewer contract is a Linux evdev `KEY_*` code; Smithay's
+        // keyboard input path expects the XKB keycode (evdev + 8).
+        self.inject_key(keycode.saturating_add(8), pressed, time_ms);
         self.needs_present = true;
         IpcResponse::ok(id, None)
     }
@@ -930,7 +983,10 @@ impl De {
     /// Compositor-side capture + PNG save shared by the ctl command and the
     /// Quick Settings screenshot tile. Fires the flash/toast feedback when
     /// `save` is set.
-    pub(crate) fn capture_and_save_screenshot(&mut self, save: bool) -> Result<(PathBuf, u32, u32), String> {
+    pub(crate) fn capture_and_save_screenshot(
+        &mut self,
+        save: bool,
+    ) -> Result<(PathBuf, u32, u32), String> {
         let Some(px) = crate::composite::capture_output(self) else {
             return Err("no_frame_available".to_string());
         };
@@ -1002,6 +1058,7 @@ impl De {
             screen,
             locked: self.locked(),
             output: Size::new(self.output.width as i32, self.output.height as i32),
+            native_output: self.rotation.native,
             insets: InsetSummary {
                 ime_bottom: self.insets.ime.bottom,
             },
@@ -1011,8 +1068,84 @@ impl De {
             desktop_mode: self.desktop_mode,
             form_factor: self.form_factor_name().to_string(),
             immersive: self.immersive,
+            theme_mode: self.app_prefs.prefs().theme_mode.clone(),
+            panel: if self.panels.shown() {
+                match self.panels.kind() {
+                    crate::panel_ui::PanelKind::Notifications => "notifications",
+                    crate::panel_ui::PanelKind::Quick => "quick",
+                }
+            } else {
+                ""
+            }
+            .to_string(),
+            notification_count: self.panels.notifications.len(),
+            language: self.app_prefs.prefs().language.clone().unwrap_or_default(),
         }
     }
+}
+
+fn validate_theme_mode(mode: &str) -> Result<&'static str, String> {
+    match mode {
+        "light" => Ok("light"),
+        "dark" => Ok("dark"),
+        other => Err(format!("unknown theme mode '{other}'")),
+    }
+}
+
+fn write_file_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, contents)?;
+    std::fs::rename(&tmp, path)
+}
+
+fn restore_mode_file(path: &Path, previous: Option<String>) -> std::io::Result<()> {
+    match previous {
+        Some(contents) => write_file_atomic(path, &contents),
+        None => match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        },
+    }
+}
+
+fn persist_theme_mode(prefs: &de_config::Prefs, mode: &str) -> Result<de_config::Prefs, String> {
+    persist_theme_mode_at(
+        prefs,
+        &de_config::Prefs::path(),
+        &de_design::theme::mode_file(),
+        mode,
+    )
+}
+
+fn persist_theme_mode_at(
+    prefs: &de_config::Prefs,
+    prefs_path: &Path,
+    mode_path: &Path,
+    mode: &str,
+) -> Result<de_config::Prefs, String> {
+    let previous_mode_file = std::fs::read_to_string(mode_path).ok();
+    write_file_atomic(mode_path, &format!("{mode}\n"))
+        .map_err(|e| format!("write theme mode file {}: {e}", mode_path.display()))?;
+
+    let mut next = prefs.clone();
+    next.theme_mode = mode.into();
+    if let Err(e) = next.save_to(prefs_path) {
+        return Err(match restore_mode_file(mode_path, previous_mode_file) {
+            Ok(()) => format!(
+                "save theme prefs {}: {e}; theme mode file rolled back",
+                prefs_path.display()
+            ),
+            Err(rollback) => format!(
+                "save theme prefs {}: {e}; theme mode file rollback failed: {rollback}",
+                prefs_path.display()
+            ),
+        });
+    }
+    Ok(next)
 }
 
 /// Commands permitted over the runtime control socket while Keyguard or
@@ -1026,6 +1159,9 @@ fn command_allowed_while_locked(cmd: &IpcCommand) -> bool {
             | IpcCommand::ReloadTheme
             | IpcCommand::ReloadApps
             | IpcCommand::ShowOsd { .. }
+            | IpcCommand::SetRotation { .. }
+            | IpcCommand::SetEmulatedDevice { .. }
+            | IpcCommand::SetThemeMode { .. }
             | IpcCommand::SetPanel { open: false, .. }
     )
 }
@@ -1039,6 +1175,7 @@ fn is_emu_only_command(cmd: &IpcCommand) -> bool {
             | IpcCommand::InjectHwButton { .. }
             | IpcCommand::SetMock { .. }
             | IpcCommand::SetRotation { .. }
+            | IpcCommand::SetEmulatedDevice { .. }
             | IpcCommand::SetAppOrientation { .. }
     )
 }
@@ -1048,16 +1185,25 @@ fn check_ipc_permission(
     backend: BackendSelect,
     cmd: &IpcCommand,
 ) -> Result<(), &'static str> {
-    if locked && !command_allowed_while_locked(cmd) {
-        return Err("device_locked");
-    }
-    if is_emu_only_command(cmd) {
+    let emu_only = is_emu_only_command(cmd);
+    if emu_only {
         if backend != BackendSelect::Virtual {
             return Err("virtual_backend_required");
         }
         if !cfg!(any(feature = "emu", test)) {
             return Err("emu_feature_disabled");
         }
+    }
+    // Emulator input/mock commands are the virtual hardware itself (touchscreen,
+    // keys, sensors). Blocking them behind Keyguard makes a freshly booted
+    // emulator impossible to unlock because it has no other input path. Keep
+    // the locked guard for privileged shell operations, but not for virtual
+    // hardware injection; these commands never exist on the DRM backend.
+    if locked
+        && !(emu_only && backend == BackendSelect::Virtual)
+        && !command_allowed_while_locked(cmd)
+    {
+        return Err("device_locked");
     }
     Ok(())
 }
@@ -1131,6 +1277,20 @@ mod tests {
         assert!(command_allowed_while_locked(&IpcCommand::Lock));
         assert!(command_allowed_while_locked(&IpcCommand::ReloadTheme));
         assert!(command_allowed_while_locked(&IpcCommand::ReloadApps));
+        assert!(command_allowed_while_locked(&IpcCommand::SetRotation {
+            mode: "landscape_ccw".into(),
+        }));
+        assert!(command_allowed_while_locked(
+            &IpcCommand::SetEmulatedDevice {
+                native_width: 720,
+                native_height: 1600,
+                form_factor: "handset".into(),
+                orientation: "landscape_ccw".into(),
+            }
+        ));
+        assert!(command_allowed_while_locked(&IpcCommand::SetThemeMode {
+            theme_mode: "dark".into(),
+        }));
         assert!(command_allowed_while_locked(&IpcCommand::ShowOsd {
             kind: OsdKind::Volume,
             percent: 50,
@@ -1146,6 +1306,12 @@ mod tests {
         }));
 
         // Blocked while locked on every backend: mock, input injection, launch, screenshot, opening panels.
+        assert!(!command_allowed_while_locked(
+            &IpcCommand::SetVirtualOutput {
+                width: 1920,
+                height: 1080,
+            }
+        ));
         assert!(!command_allowed_while_locked(&IpcCommand::InjectTouch {
             phase: TouchInjectPhase::Down,
             slot: 0,
@@ -1213,7 +1379,7 @@ mod tests {
     }
 
     #[test]
-    fn virtual_backend_allows_mock_and_inject_only_when_unlocked() {
+    fn virtual_backend_allows_mock_and_inject_while_locked() {
         let mock_bat = IpcCommand::SetMock {
             key: "battery".to_string(),
             value: "75".to_string(),
@@ -1234,12 +1400,119 @@ mod tests {
         );
         assert_eq!(
             check_ipc_permission(true, BackendSelect::Virtual, &mock_bat),
-            Err("device_locked")
+            Ok(())
         );
         assert_eq!(
             check_ipc_permission(true, BackendSelect::Virtual, &touch),
-            Err("device_locked")
+            Ok(())
         );
+    }
+
+    #[test]
+    fn emulator_device_permission_is_virtual_only_but_allowed_while_locked() {
+        let device = IpcCommand::SetEmulatedDevice {
+            native_width: 1600,
+            native_height: 2560,
+            form_factor: "tablet".into(),
+            orientation: "portrait".into(),
+        };
+        assert_eq!(
+            check_ipc_permission(false, BackendSelect::Drm, &device),
+            Err("virtual_backend_required")
+        );
+        assert_eq!(
+            check_ipc_permission(false, BackendSelect::Virtual, &device),
+            Ok(())
+        );
+        assert_eq!(
+            check_ipc_permission(true, BackendSelect::Virtual, &device),
+            Ok(())
+        );
+
+        let rotate = IpcCommand::SetRotation {
+            mode: "landscape_ccw".into(),
+        };
+        assert_eq!(
+            check_ipc_permission(true, BackendSelect::Virtual, &rotate),
+            Ok(())
+        );
+
+        let theme = IpcCommand::SetThemeMode {
+            theme_mode: "dark".into(),
+        };
+        assert_eq!(
+            check_ipc_permission(true, BackendSelect::Virtual, &theme),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn theme_mode_validation_is_exact_light_or_dark() {
+        assert_eq!(validate_theme_mode("light"), Ok("light"));
+        assert_eq!(validate_theme_mode("dark"), Ok("dark"));
+        for bad in ["", "auto", "Light", " dark", "dark "] {
+            assert!(validate_theme_mode(bad).is_err(), "accepted {bad:?}");
+        }
+    }
+
+    fn unique_test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rabbiz-de-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        // `bind_at` briefly tightens the process-wide umask in a sibling unit
+        // test. If that races with `create_dir_all`, restore the owner-traversable
+        // mode before the test starts writing into its private directory.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .expect("test dir permissions");
+        dir
+    }
+
+    #[test]
+    fn theme_persistence_writes_prefs_and_legacy_mode_file() {
+        let dir = unique_test_dir("theme-save");
+        let prefs_path = dir.join("prefs.json");
+        let mode_path = dir.join("theme");
+        let prefs = de_config::Prefs::default();
+
+        let next = persist_theme_mode_at(&prefs, &prefs_path, &mode_path, "dark")
+            .expect("persist dark theme");
+        assert_eq!(next.theme_mode, "dark");
+        assert_eq!(
+            std::fs::read_to_string(&mode_path).expect("mode file"),
+            "dark\n"
+        );
+        let saved =
+            de_config::Prefs::from_json(&std::fs::read_to_string(&prefs_path).expect("prefs file"))
+                .expect("parse saved prefs");
+        assert_eq!(saved.theme_mode, "dark");
+
+        std::fs::remove_dir_all(dir).expect("cleanup test dir");
+    }
+
+    #[test]
+    fn theme_persistence_rolls_mode_file_back_when_prefs_write_fails() {
+        let dir = unique_test_dir("theme-rollback");
+        let mode_path = dir.join("theme");
+        write_file_atomic(&mode_path, "light\n").expect("seed old mode");
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, "not a directory").expect("create blocking file");
+        let prefs_path = blocked.join("prefs.json");
+        let prefs = de_config::Prefs::default();
+
+        let err = persist_theme_mode_at(&prefs, &prefs_path, &mode_path, "dark")
+            .expect_err("prefs write must fail");
+        assert!(err.contains("save theme prefs"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&mode_path).expect("mode file"),
+            "light\n"
+        );
+
+        std::fs::remove_dir_all(dir).expect("cleanup test dir");
     }
 
     #[test]

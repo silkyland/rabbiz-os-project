@@ -58,6 +58,8 @@ tiny-skia = "0.12"
 cosmic-text = "0.12"
 resvg = "0.50"
 png = "0.18"
+accesskit = "0.25.2"
+accesskit_unix = "0.24.1"
 
 # System services
 zbus = "5"

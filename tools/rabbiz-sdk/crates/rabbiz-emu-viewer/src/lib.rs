@@ -226,7 +226,12 @@ impl ViewerLayout {
 
         let mut buttons = Vec::with_capacity(ControlButton::ALL.len());
         let col_w = (SIDE_PANEL_WIDTH - 44) / 2;
-        let row_h = 56;
+        let compact = total_h < 1000;
+        let (row_h, row_gap, hw_y, nav_y, mock_y) = if compact {
+            (36, 8, 212, 326, 440)
+        } else {
+            (56, 12, 330, 524, 718)
+        };
 
         // Group 1: Hardware keys (4 buttons, 2x2 grid)
         let hw = [
@@ -242,7 +247,7 @@ impl ViewerLayout {
                 button: btn,
                 rect: Rect::new(
                     panel_x + 16 + col * (col_w + 12),
-                    330 + row * (row_h + 12),
+                    hw_y + row * (row_h + row_gap),
                     col_w,
                     row_h,
                 ),
@@ -263,7 +268,7 @@ impl ViewerLayout {
                 button: btn,
                 rect: Rect::new(
                     panel_x + 16 + col * (col_w + 12),
-                    524 + row * (row_h + 12),
+                    nav_y + row * (row_h + row_gap),
                     col_w,
                     row_h,
                 ),
@@ -288,7 +293,7 @@ impl ViewerLayout {
                 button: btn,
                 rect: Rect::new(
                     panel_x + 16 + col * (col_w + 12),
-                    718 + row * (row_h + 12),
+                    mock_y + row * (row_h + row_gap),
                     col_w,
                     row_h,
                 ),
@@ -322,9 +327,9 @@ impl ViewerLayout {
         let rel_x = p.x - self.phone_screen_rect.x;
         let rel_y = p.y - self.phone_screen_rect.y;
         let dx = ((i64::from(rel_x) * i64::from(device_size.w))
-            / i64::from(self.phone_screen_rect.w.max(1))) as i32;
+            / i64::from((self.phone_screen_rect.w - 1).max(1))) as i32;
         let dy = ((i64::from(rel_y) * i64::from(device_size.h))
-            / i64::from(self.phone_screen_rect.h.max(1))) as i32;
+            / i64::from((self.phone_screen_rect.h - 1).max(1))) as i32;
         Some(Point::new(
             dx.clamp(0, device_size.w - 1),
             dy.clamp(0, device_size.h - 1),
@@ -340,9 +345,9 @@ impl ViewerLayout {
         let rel_x = (p.x - self.phone_screen_rect.x).clamp(0, self.phone_screen_rect.w.max(1) - 1);
         let rel_y = (p.y - self.phone_screen_rect.y).clamp(0, self.phone_screen_rect.h.max(1) - 1);
         let dx = ((i64::from(rel_x) * i64::from(device_size.w))
-            / i64::from(self.phone_screen_rect.w.max(1))) as i32;
+            / i64::from((self.phone_screen_rect.w - 1).max(1))) as i32;
         let dy = ((i64::from(rel_y) * i64::from(device_size.h))
-            / i64::from(self.phone_screen_rect.h.max(1))) as i32;
+            / i64::from((self.phone_screen_rect.h - 1).max(1))) as i32;
         Point::new(
             dx.clamp(0, device_size.w - 1),
             dy.clamp(0, device_size.h - 1),
@@ -358,6 +363,101 @@ struct DockCacheKey {
     charging: bool,
     wifi_on: bool,
     pressed_button: Option<ControlButton>,
+}
+
+/// Native panel dimensions for a preset. Orientation is communicated separately;
+/// landscape presets keep the panel's unrotated native width/height here.
+#[must_use]
+pub fn preset_native_size(preset: DevicePreset) -> Size {
+    match preset {
+        DevicePreset::A21sPortrait | DevicePreset::A21sLandscape => Size::new(720, 1600),
+        DevicePreset::MuyuPortrait | DevicePreset::MuyuLandscape => Size::new(1600, 2560),
+        DevicePreset::Custom(size) => size,
+    }
+}
+
+/// Orientation lock for a Tier-2 preset.
+#[must_use]
+pub fn preset_orientation(preset: DevicePreset) -> &'static str {
+    match preset {
+        DevicePreset::A21sLandscape | DevicePreset::MuyuLandscape => "landscape_ccw",
+        _ => "portrait",
+    }
+}
+
+/// Wire payload for the Tier-2 device-control command.
+#[must_use]
+pub fn set_emulated_device_payload(id: u64, preset: DevicePreset) -> serde_json::Value {
+    let native = preset_native_size(preset);
+    serde_json::json!({
+        "id": id,
+        "cmd": "set_emulated_device",
+        "native_width": native.w,
+        "native_height": native.h,
+        "form_factor": preset.form_factor(),
+        "orientation": preset_orientation(preset),
+    })
+}
+
+/// Wire payload for the Tier-2 theme-mode command. The field mirrors
+/// `GetState.data.theme_mode` rather than the viewer's boolean.
+#[must_use]
+pub fn set_theme_mode_payload(id: u64, dark_mode: bool) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "cmd": "set_theme_mode",
+        "theme_mode": if dark_mode { "dark" } else { "light" },
+    })
+}
+
+fn ctl_reply_result(reply: &str) -> Result<Option<serde_json::Value>, String> {
+    let value: serde_json::Value = serde_json::from_str(reply.trim())
+        .map_err(|e| format!("invalid control response: {e}"))?;
+    if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Ok(value.get("data").cloned());
+    }
+    Err(value
+        .get("error")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("control command rejected")
+        .to_string())
+}
+
+fn preset_from_guest_state(data: &serde_json::Value) -> Option<DevicePreset> {
+    let form_factor = data.get("form_factor")?.as_str()?;
+    let orientation = data.get("orientation")?.as_str()?;
+    let native = data
+        .get("native_output")
+        .and_then(snapshot_size)
+        .filter(|size| size.w > 0 && size.h > 0)
+        .or_else(|| {
+            // Older guests do not report native dimensions. Recover them from
+            // the current logical output and its applied orientation.
+            let output = snapshot_size(data.get("output")?)?;
+            if output.w <= 0 || output.h <= 0 {
+                return None;
+            }
+            Some(if orientation.starts_with("landscape") {
+                Size::new(output.h, output.w)
+            } else {
+                output
+            })
+        })?;
+    let landscape = orientation.starts_with("landscape");
+    match (form_factor, native.w, native.h, landscape) {
+        ("handset", 720, 1600, false) => Some(DevicePreset::A21sPortrait),
+        ("handset", 720, 1600, true) => Some(DevicePreset::A21sLandscape),
+        ("tablet", 1600, 2560, false) => Some(DevicePreset::MuyuPortrait),
+        ("tablet", 1600, 2560, true) => Some(DevicePreset::MuyuLandscape),
+        _ => None,
+    }
+}
+
+fn snapshot_size(value: &serde_json::Value) -> Option<Size> {
+    Some(Size::new(
+        i32::try_from(value.get("w")?.as_i64()?).ok()?,
+        i32::try_from(value.get("h")?.as_i64()?).ok()?,
+    ))
 }
 
 /// Interactive state of `rabbiz-emu-viewer` (persistent TCP link to background Linux `rabbiz-de` + Host Drivers).
@@ -376,6 +476,8 @@ pub struct ViewerState {
     pub connected: bool,
     pub frame_seq: u64,
     pub frame_pixels: Pixels,
+    /// Dimensions of the latest live guest frame; offline demo frames never set this.
+    pub live_frame_size: Option<Size>,
     pub pressed_button: Option<ControlButton>,
     emu_stream: Option<TcpStream>,
     host_synced_once: bool,
@@ -402,6 +504,7 @@ impl ViewerState {
             connected: false,
             frame_seq: 0,
             frame_pixels: Pixels::empty(preset.size()),
+            live_frame_size: None,
             pressed_button: None,
             emu_stream: None,
             host_synced_once: false,
@@ -423,12 +526,14 @@ impl ViewerState {
     /// Full 1:1 physical device resolution (`720x1600` for A21s portrait) so Retina displays render razor-sharp.
     #[must_use]
     pub fn display_phone_size(&self) -> Size {
-        let dev = self.preset.size();
-        if dev.w <= dev.h {
-            Size::new(720, 1600)
-        } else {
-            Size::new(1600, 720)
-        }
+        self.preset.size()
+    }
+
+    /// Device coordinate space for input injection: latest live frame first,
+    /// selected preset only before the first live frame arrives.
+    #[must_use]
+    pub fn input_device_size(&self) -> Size {
+        self.live_frame_size.unwrap_or_else(|| self.preset.size())
     }
 
     #[must_use]
@@ -504,9 +609,13 @@ impl ViewerState {
                 if frame.decode_into(&mut self.frame_pixels).is_ok() {
                     self.connected = true;
                     self.frame_seq = frame.seq;
+                    self.live_frame_size = Some(self.frame_pixels.size);
                     if !self.host_synced_once {
                         self.host_synced_once = true;
                         self.sync_host_drivers_to_linux();
+                        if let Err(err) = self.sync_guest_state() {
+                            self.banner = Some(format!("Guest state unavailable: {err}"));
+                        }
                     }
                     return true;
                 }
@@ -543,6 +652,27 @@ impl ViewerState {
             .read_line(&mut reply)
             .map_err(|e| format!("read ctl: {e}"))?;
         Ok(reply)
+    }
+
+    /// Send a control command and require an explicit successful response.
+    pub fn send_ctl_checked(&self, payload: &serde_json::Value) -> Result<(), String> {
+        let reply = self.send_ctl_json(payload)?;
+        ctl_reply_result(&reply).map(|_| ())
+    }
+
+    /// Query guest state once at startup/connection and adopt the truthful theme mode.
+    /// Unknown or missing fields leave the current local mode unchanged.
+    pub fn sync_guest_state(&mut self) -> Result<(), String> {
+        let reply = self.send_ctl_json(&serde_json::json!({"id": 1, "cmd": "get_state"}))?;
+        if let Some(data) = ctl_reply_result(&reply)? {
+            if let Some(mode) = data.get("theme_mode").and_then(serde_json::Value::as_str) {
+                self.dark_mode = mode.eq_ignore_ascii_case("dark");
+            }
+            if let Some(preset) = preset_from_guest_state(&data) {
+                self.preset = preset;
+            }
+        }
+        Ok(())
     }
 
     /// Fast-path JSON command over the persistent `emu_stream` (used for real-time touch drag & gestures).
@@ -628,8 +758,18 @@ impl ViewerState {
                 }));
             }
             ControlButton::RotatePreset => {
-                self.preset = self.preset.cycle();
-                self.frame_pixels = Pixels::empty(self.preset.size());
+                let next = self.preset.cycle();
+                match self.send_ctl_checked(&set_emulated_device_payload(1, next)) {
+                    Ok(()) => {
+                        self.preset = next;
+                        self.frame_pixels = Pixels::empty(next.size());
+                        self.live_frame_size = None;
+                        self.banner = None;
+                    }
+                    Err(err) => {
+                        self.banner = Some(format!("Device preset rejected: {err}"));
+                    }
+                }
             }
             ControlButton::SwipeHome => {
                 self.screen_name = "Home · ~/Desktop".to_string();
@@ -640,7 +780,7 @@ impl ViewerState {
                     "panel": "quick",
                     "open": false
                 }));
-                let dev = self.preset.size();
+                let dev = self.input_device_size();
                 self.inject_smooth_swipe(
                     Point::new(dev.w / 2, dev.h - 10),
                     Point::new(dev.w / 2, dev.h - 420),
@@ -649,7 +789,7 @@ impl ViewerState {
             }
             ControlButton::SwipeBack => {
                 self.screen_name = "Back Navigation".to_string();
-                let dev = self.preset.size();
+                let dev = self.input_device_size();
                 self.inject_smooth_swipe(
                     Point::new(8, dev.h / 2),
                     Point::new(260, dev.h / 2),
@@ -658,7 +798,7 @@ impl ViewerState {
             }
             ControlButton::RecentsHold => {
                 self.screen_name = "Recents Carousel".to_string();
-                let dev = self.preset.size();
+                let dev = self.input_device_size();
                 self.inject_touch("down", Point::new(dev.w / 2, dev.h - 10));
                 self.inject_touch("move", Point::new(dev.w / 2, dev.h - 260));
             }
@@ -672,11 +812,16 @@ impl ViewerState {
                 }));
             }
             ControlButton::ToggleTheme => {
-                self.dark_mode = !self.dark_mode;
-                let _ = self.send_fast_emu_cmd(&serde_json::json!({
-                    "id": 1,
-                    "cmd": "reload_theme"
-                }));
+                let next = !self.dark_mode;
+                match self.send_ctl_checked(&set_theme_mode_payload(1, next)) {
+                    Ok(()) => {
+                        self.dark_mode = next;
+                        self.banner = None;
+                    }
+                    Err(err) => {
+                        self.banner = Some(format!("Theme mode rejected: {err}"));
+                    }
+                }
             }
             ControlButton::Battery15 => {
                 self.battery_pct = 15;
@@ -906,7 +1051,13 @@ impl ViewerState {
         );
 
         // Live connection & Host Paravirtual Driver status card
-        let status_card = Rect::new(layout.side_panel_rect.x + 16, 68, SIDE_PANEL_WIDTH - 32, 206);
+        let compact = layout.total_size.h < 1000;
+        let (status_y, status_h, driver_y, driver_step) = if compact {
+            (52, 126, 78, 18)
+        } else {
+            (68, 206, 116, 28)
+        };
+        let status_card = Rect::new(layout.side_panel_rect.x + 16, status_y, SIDE_PANEL_WIDTH - 32, status_h);
         canvas.fill_rounded_rect(status_card, 20.0, dock_theme.surface1);
 
         let badge_color = if self.connected {
@@ -930,7 +1081,7 @@ impl ViewerState {
         );
 
         let driver_lines = [
-            format!("Guest: Linux arm64 ({})", self.preset.short_label()),
+            format!("Guest: {}", self.preset.short_label()),
             format!("Host OS: {} (Paravirtual)", self.host_drivers.host_os),
             format!(
                 "Power: {}% ({})",
@@ -945,7 +1096,7 @@ impl ViewerState {
                     "Disconnected"
                 }
             ),
-            "Apps: 12 Native Rust + OSK".to_string(),
+            "RabbizOS Native Apps + OSK".to_string(),
         ];
         for (idx, line) in driver_lines.iter().enumerate() {
             rabbiz_app_kit::ui::draw_text(
@@ -953,16 +1104,21 @@ impl ViewerState {
                 line,
                 &rabbiz_app_kit::ui::styled(15.0, 400, dock_theme.text2),
                 px + 12,
-                116 + (idx as i32) * 28,
+                driver_y + (idx as i32) * driver_step,
                 Some(SIDE_PANEL_WIDTH - 56),
             );
         }
 
         // Section headers
+        let (hw_header, nav_header, mock_header) = if compact {
+            (188, 302, 416)
+        } else {
+            (296, 490, 684)
+        };
         for (title_str, sy) in [
-            ("HARDWARE KEYS", 296),
-            ("SYSTEM GESTURES", 490),
-            ("HOST DRIVERS & EVENTS", 684),
+            ("HARDWARE KEYS", hw_header),
+            ("SYSTEM GESTURES", nav_header),
+            ("HOST DRIVERS & EVENTS", mock_header),
         ] {
             rabbiz_app_kit::ui::draw_text(
                 &mut canvas,
@@ -1188,4 +1344,118 @@ mod tests {
         assert!(frame.data.iter().any(|&b| b != 0));
         let _ = EmuFrame::encode_full_png(1, 0, &frame).expect("encode viewer frame PNG");
     }
+
+
+    fn one_shot_ctl(response: &'static str) -> (String, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                use std::io::{BufRead, BufReader, Write};
+                let mut line = String::new();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let _ = reader.read_line(&mut line);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (addr, handle)
+    }
+
+    #[test]
+    fn preset_commands_carry_native_size_factor_and_orientation() {
+        let a21s = set_emulated_device_payload(7, DevicePreset::A21sLandscape);
+        assert_eq!(a21s["cmd"], "set_emulated_device");
+        assert_eq!(a21s["native_width"], 720);
+        assert_eq!(a21s["native_height"], 1600);
+        assert_eq!(a21s["form_factor"], "handset");
+        assert_eq!(a21s["orientation"], "landscape_ccw");
+
+        let muyu = set_emulated_device_payload(8, DevicePreset::MuyuLandscape);
+        assert_eq!(muyu["native_width"], 1600);
+        assert_eq!(muyu["native_height"], 2560);
+        assert_eq!(muyu["form_factor"], "tablet");
+        assert_eq!(muyu["orientation"], "landscape_ccw");
+
+        let theme = set_theme_mode_payload(9, true);
+        assert_eq!(theme["cmd"], "set_theme_mode");
+        assert_eq!(theme["theme_mode"], "dark");
+    }
+
+    #[test]
+    fn failed_preset_response_leaves_state_and_reports_error() {
+        let (addr, join) = one_shot_ctl("{\"id\":1,\"ok\":false,\"error\":\"unsupported\"}\n");
+        let mut state = ViewerState::new(addr.clone(), addr);
+        let before = state.preset;
+        state.activate_button(ControlButton::RotatePreset);
+        join.join().unwrap();
+        assert_eq!(state.preset, before);
+        assert!(state.banner.as_deref().is_some_and(|b| b.contains("unsupported")));
+    }
+
+    #[test]
+    fn guest_state_theme_mode_initializes_viewer_mode() {
+        let (addr, join) = one_shot_ctl(
+            "{\"id\":1,\"ok\":true,\"data\":{\"theme_mode\":\"dark\",\"form_factor\":\"tablet\",\"orientation\":\"landscape_ccw\",\"output\":{\"w\":2560,\"h\":1600},\"native_output\":{\"w\":1600,\"h\":2560}}}\n",
+        );
+        let mut state = ViewerState::new(addr.clone(), addr);
+        state.sync_guest_state().unwrap();
+        join.join().unwrap();
+        assert!(state.dark_mode);
+        assert_eq!(state.preset, DevicePreset::MuyuLandscape);
+        assert_eq!(state.display_phone_size(), Size::new(2560, 1600));
+    }
+
+    #[test]
+    fn guest_state_infers_standard_preset_without_native_dimensions() {
+        let data = serde_json::json!({
+            "form_factor": "handset",
+            "orientation": "landscape_ccw",
+            "output": { "w": 1600, "h": 720 },
+        });
+        assert_eq!(preset_from_guest_state(&data), Some(DevicePreset::A21sLandscape));
+    }
+
+    #[test]
+    fn guest_state_does_not_guess_unknown_device_profiles() {
+        let data = serde_json::json!({
+            "form_factor": "desktop",
+            "orientation": "landscape_ccw",
+            "output": { "w": 1920, "h": 1080 },
+            "native_output": { "w": 1920, "h": 1080 },
+        });
+        assert_eq!(preset_from_guest_state(&data), None);
+    }
+
+    #[test]
+    fn input_mapping_uses_frame_size_as_source_of_truth() {
+        let layout = ViewerLayout::compute(Size::new(1600, 720));
+        let end = Point::new(
+            layout.phone_screen_rect.x + layout.phone_screen_rect.w - 1,
+            layout.phone_screen_rect.y + layout.phone_screen_rect.h - 1,
+        );
+        assert_eq!(
+            layout.viewer_to_device(end, Size::new(3200, 1440)),
+            Some(Point::new(3199, 1439))
+        );
+
+        let mut state = ViewerState::new("127.0.0.1:1".into(), "127.0.0.1:1".into());
+        assert_eq!(state.input_device_size(), state.preset.size());
+        state.live_frame_size = Some(Size::new(1600, 720));
+        assert_eq!(state.input_device_size(), Size::new(1600, 720));
+    }
+
+    #[test]
+    fn panel_buttons_fit_portrait_and_landscape_visible_panel() {
+        for size in [Size::new(720, 1600), Size::new(1600, 720)] {
+            let layout = ViewerLayout::compute(size);
+            assert_eq!(layout.buttons.len(), 16);
+            for slot in &layout.buttons {
+                assert!(slot.rect.x >= layout.side_panel_rect.x);
+                assert!(slot.rect.right() <= layout.side_panel_rect.right());
+                assert!(slot.rect.y >= layout.side_panel_rect.y);
+                assert!(slot.rect.bottom() <= layout.side_panel_rect.bottom());
+            }
+        }
+    }
+
 }

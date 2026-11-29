@@ -27,7 +27,15 @@ fn blit_clipped(canvas: &mut Canvas, px: &Pixels, dx: i32, dy: i32, clip: Rect) 
 }
 
 /// Single-line ellipsized label at (x, y), clipped.
-fn draw_line(canvas: &mut Canvas, s: &str, st: &LabelStyle, x: i32, y: i32, max_w: i32, clip: Rect) {
+fn draw_line(
+    canvas: &mut Canvas,
+    s: &str,
+    st: &LabelStyle,
+    x: i32,
+    y: i32,
+    max_w: i32,
+    clip: Rect,
+) {
     if s.is_empty() {
         return;
     }
@@ -247,7 +255,15 @@ impl NotesApp {
                 .map_or(0, |px| px.width() as i32)
                 .min(inner.w / 3);
             let time_x = inner.right() - time_w;
-            draw_line(canvas, &when, &time_style, time_x, inner.y + 17, time_w, tclip);
+            draw_line(
+                canvas,
+                &when,
+                &time_style,
+                time_x,
+                inner.y + 17,
+                time_w,
+                tclip,
+            );
             // The timestamp stays in the title row, leaving two lines for content.
             draw_line(
                 canvas,
@@ -311,7 +327,15 @@ impl NotesApp {
             let r = g.del.inset(2);
             canvas.fill_rounded_rect(r, r.h as f32 / 2.0, theme.danger);
             let c = r.center();
-            draw_icon_clipped(canvas, icons::DELETE, 24.0, theme.text_on_accent, c.x, c.y, r);
+            draw_icon_clipped(
+                canvas,
+                icons::DELETE,
+                24.0,
+                theme.text_on_accent,
+                c.x,
+                c.y,
+                r,
+            );
         }
 
         // Borderless fields on the surface — title block + body block,

@@ -891,7 +891,10 @@ mod tests {
         assert!(root_keyguard_paths("rabbiz\0").is_none());
         assert!(root_keyguard_paths(" rabbiz").is_none());
         let (cred, state) = root_keyguard_paths("rabbiz").expect("valid user");
-        assert_eq!(cred, PathBuf::from("/var/lib/rabbiz-auth/rabbiz/keyguard.json"));
+        assert_eq!(
+            cred,
+            PathBuf::from("/var/lib/rabbiz-auth/rabbiz/keyguard.json")
+        );
         assert_eq!(
             state,
             PathBuf::from("/var/lib/rabbiz-auth/rabbiz/keyguard.state")

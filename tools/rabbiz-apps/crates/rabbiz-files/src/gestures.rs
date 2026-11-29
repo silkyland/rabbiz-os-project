@@ -207,6 +207,13 @@ impl Tracker {
         ev
     }
 
+    pub fn cancel(&mut self, id: i32) {
+        self.touches.remove(&id);
+        if self.touches.is_empty() {
+            self.tf_dx = 0;
+        }
+    }
+
     /// Finger up. Returns the terminal gesture event (if any).
     pub fn up(&mut self, id: i32, pos: Point, now: Instant) -> Vec<GestureEvent> {
         let Some(t) = self.touches.remove(&id) else {
@@ -386,6 +393,25 @@ mod tests {
         tr.up(1, p(301, 400), start + Duration::from_millis(80));
         let ev = tr.up(2, p(341, 420), start + Duration::from_millis(120));
         assert_eq!(ev, vec![GestureEvent::TwoFingerTap { pos: p(340, 420) }]);
+    }
+
+    #[test]
+    fn cancel_removes_touch_without_terminal_event() {
+        let mut tr = Tracker::new();
+        let start = t0();
+        tr.down(1, p(360, 800), start);
+        tr.move_to(1, p(360, 760), start + Duration::from_millis(16));
+        tr.cancel(1);
+        assert!(tr
+            .up(1, p(360, 760), start + Duration::from_millis(32))
+            .is_empty());
+
+        let mut tr = Tracker::new();
+        tr.down(1, p(100, 100), start);
+        tr.cancel(1);
+        assert!(tr
+            .up(1, p(100, 100), start + Duration::from_millis(80))
+            .is_empty());
     }
 
     #[test]

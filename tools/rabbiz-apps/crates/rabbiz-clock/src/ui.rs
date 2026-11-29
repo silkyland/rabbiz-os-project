@@ -17,9 +17,23 @@ const RING_STROKE: f32 = 16.0;
 /// What a control does — the single source for both hit-testing and drawing.
 #[derive(Clone)]
 pub(crate) struct Control {
+    /// Visible bounds; renderers always use these unchanged.
     pub(crate) r: Rect,
     pub(crate) id: u32,
     pub(crate) kind: Kind,
+}
+
+impl Control {
+    /// Hit bounds may be larger than the drawn control to meet the 48 px
+    /// touch target while keeping neighboring alarm-row actions separated.
+    pub(crate) fn hit_rect(&self) -> Rect {
+        if matches!(&self.kind, Kind::Switch { .. }) {
+            let h = self.r.h.max(48);
+            Rect::new(self.r.x, self.r.y - (h - self.r.h) / 2, self.r.w.max(48), h)
+        } else {
+            self.r
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -278,6 +292,24 @@ pub(crate) fn render(app: &mut ClockApp, canvas: &mut Canvas, theme: &Theme) {
         Tab::Timer => render_timer(app, canvas, theme, w, body_top, bottom, &ctrls),
         Tab::Stopwatch => render_stopwatch(app, canvas, theme, w, body_top, bottom, &ctrls),
     }
+    if let Some(control_id) = app
+        .focus_order
+        .focused()
+        .and_then(|node_id| node_id.checked_sub(1000))
+        .and_then(|id| u32::try_from(id).ok())
+    {
+        if let Some(control) = ctrls.iter().find(|control| control.id == control_id) {
+            draw_focus_ring(canvas, control.hit_rect(), theme.text);
+        }
+    }
+}
+
+fn draw_focus_ring(canvas: &mut Canvas, target: Rect, color: [u8; 4]) {
+    let outer = Rect::new(target.x - 3, target.y - 3, target.w + 6, target.h + 6);
+    canvas.fill_rect(Rect::new(outer.x, outer.y, outer.w, 2), color);
+    canvas.fill_rect(Rect::new(outer.x, outer.bottom() - 2, outer.w, 2), color);
+    canvas.fill_rect(Rect::new(outer.x, outer.y, 2, outer.h), color);
+    canvas.fill_rect(Rect::new(outer.right() - 2, outer.y, 2, outer.h), color);
 }
 
 fn draw_control(app: &ClockApp, canvas: &mut Canvas, theme: &Theme, c: &Control) {

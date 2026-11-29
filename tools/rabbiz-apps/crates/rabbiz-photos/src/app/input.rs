@@ -28,7 +28,7 @@ impl PhotosApp {
     }
 
     /// Dialog geometry must match `widgets::dialog` in `render_viewer`.
-    fn delete_dialog_layout(&self) -> DialogLayout {
+    pub(super) fn delete_dialog_layout(&self) -> DialogLayout {
         let name = self.current_name();
         widgets::dialog_layout(
             Size::new(self.cur_w.max(1), self.cur_h.max(1)),
@@ -42,19 +42,22 @@ impl PhotosApp {
     }
 
     fn touch_down(&mut self, id: i32, pos: Point) {
+        self.keyboard_focus_visible = false;
         // Single-finger model: ignore extra touches while one is tracked.
-        if self.touch.is_some() {
+        if self.touch.is_some() || self.button_touch_id.is_some() {
             return;
         }
         match self.screen {
             Screen::Grid => {
                 if header_action_rect(self.cur_w).contains(pos) {
+                    self.button_touch_id = Some(id);
                     self.refresh_pressed = true;
                     return;
                 }
                 if self.photos.is_empty() {
                     let area = Rect::new(0, self.view_top, self.cur_w, self.view_h);
                     if rescan_rect(area).contains(pos) {
+                        self.button_touch_id = Some(id);
                         self.rescan_pressed = true;
                         return;
                     }
@@ -68,8 +71,10 @@ impl PhotosApp {
                 if self.del_dialog {
                     let l = self.delete_dialog_layout();
                     if let Some(i) = widgets::dialog_action_at(&l, pos) {
+                        self.button_touch_id = Some(id);
                         self.del_pressed = Some(i);
                     } else if widgets::dialog_on_scrim(&l, Size::new(self.cur_w, self.cur_h), pos) {
+                        self.button_touch_id = Some(id);
                         self.del_scrim = true;
                     }
                     return;
@@ -78,14 +83,17 @@ impl PhotosApp {
                 if self.chrome_vis {
                     let vc = viewer_chrome(self.cur_w, self.cur_h, self.viewer_rise());
                     if vc.back.contains(pos) {
+                        self.button_touch_id = Some(id);
                         self.back_pressed = true;
                         return;
                     }
                     if vc.info.contains(pos) {
+                        self.button_touch_id = Some(id);
                         self.info_pressed = true;
                         return;
                     }
                     if vc.delete.contains(pos) {
+                        self.button_touch_id = Some(id);
                         self.delete_pressed = true;
                         return;
                     }
@@ -157,6 +165,13 @@ impl PhotosApp {
     }
 
     fn touch_up(&mut self, id: i32, pos: Point) {
+        if let Some(pressed_id) = self.button_touch_id {
+            // An ignored finger may not release another finger's control.
+            if pressed_id != id {
+                return;
+            }
+            self.button_touch_id = None;
+        }
         // Dialog buttons win over everything else.
         if let Some(i) = self.del_pressed.take() {
             if widgets::dialog_action_at(&self.delete_dialog_layout(), pos) == Some(i) {
@@ -169,24 +184,38 @@ impl PhotosApp {
         }
         if self.del_scrim {
             self.del_scrim = false;
-            self.del_dialog = false;
+            if widgets::dialog_on_scrim(
+                &self.delete_dialog_layout(),
+                Size::new(self.cur_w, self.cur_h),
+                pos,
+            ) {
+                self.del_dialog = false;
+            }
             return;
         }
         if self.back_pressed {
             self.back_pressed = false;
-            self.close_viewer();
+            let chrome = viewer_chrome(self.cur_w, self.cur_h, self.viewer_rise());
+            if chrome.back.contains(pos) {
+                self.close_viewer();
+            }
             return;
         }
         if self.refresh_pressed {
             self.refresh_pressed = false;
-            self.rescan();
-            self.set_toast("Library updated");
+            if header_action_rect(self.cur_w).contains(pos) {
+                self.rescan();
+                self.set_toast("Library updated");
+            }
             return;
         }
         if self.rescan_pressed {
             self.rescan_pressed = false;
-            self.rescan();
-            self.set_toast("Library updated");
+            let area = Rect::new(0, self.view_top, self.cur_w, self.view_h);
+            if rescan_rect(area).contains(pos) {
+                self.rescan();
+                self.set_toast("Library updated");
+            }
             return;
         }
         let chrome = viewer_chrome(self.cur_w, self.cur_h, self.viewer_rise());
@@ -255,8 +284,61 @@ impl PhotosApp {
         }
     }
 
+    fn touch_cancel(&mut self, id: i32) {
+        if self.button_touch_id == Some(id) {
+            self.button_touch_id = None;
+            self.del_pressed = None;
+            self.del_scrim = false;
+            self.back_pressed = false;
+            self.refresh_pressed = false;
+            self.rescan_pressed = false;
+            self.info_pressed = false;
+            self.delete_pressed = false;
+            return;
+        }
+        if self.button_touch_id.is_some() {
+            return;
+        }
+        let Some(t) = self.touch else { return };
+        if t.id != id {
+            return;
+        }
+        self.del_pressed = None;
+        self.del_scrim = false;
+        self.back_pressed = false;
+        self.refresh_pressed = false;
+        self.rescan_pressed = false;
+        self.info_pressed = false;
+        self.delete_pressed = false;
+        self.pressed_cell = None;
+        self.touch = None;
+        match self.screen {
+            Screen::Grid => self.sv.on_touch_cancel(),
+            Screen::Viewer => {
+                if t.mode == Gesture::Swipe && self.drag_dx != 0.0 {
+                    self.settle = Some((self.drag_dx, 0.0));
+                    self.drag_dx = 0.0;
+                } else if t.mode == Gesture::Pan {
+                    self.clamp_pan_now();
+                }
+            }
+        }
+    }
+
     pub(super) fn handle_app_event(&mut self, event: AppEvent, _ti: &TextInputCtl) -> AppFrame {
         match event {
+            AppEvent::Back => {
+                if self.system_back() {
+                    AppFrame {
+                        dirty: true,
+                        animating: self.busy(),
+                        quit: false,
+                    }
+                } else {
+                    self.minimize_pending = true;
+                    AppFrame::default()
+                }
+            }
             AppEvent::TouchDown { id, pos } => {
                 self.pump(PUMP_EVENTS);
                 self.touch_down(id, pos);
@@ -284,7 +366,35 @@ impl PhotosApp {
                     quit: false,
                 }
             }
+            AppEvent::TouchCancel { id, .. } => {
+                self.touch_cancel(id);
+                self.pump(PUMP_EVENTS);
+                AppFrame {
+                    dirty: true,
+                    animating: self.busy(),
+                    quit: false,
+                }
+            }
             AppEvent::Key { keysym, .. } => {
+                if matches!(keysym, 0xff09 | 0xfe20) {
+                    let _ = self.move_accessibility_focus(keysym == 0xfe20);
+                    return AppFrame {
+                        dirty: true,
+                        animating: self.busy(),
+                        quit: false,
+                    };
+                }
+                if matches!(keysym, 0xff0d | 0xff8d | 0x20) && self.keyboard_focus_visible {
+                    if let Some(id) = self.focus_order.focused() {
+                        if self.activate_accessible(id) {
+                            return AppFrame {
+                                dirty: true,
+                                animating: self.busy(),
+                                quit: false,
+                            };
+                        }
+                    }
+                }
                 if self.screen == Screen::Viewer {
                     match keysym {
                         0xff1b | 0xff08 => self.close_viewer(), // Esc / Backspace

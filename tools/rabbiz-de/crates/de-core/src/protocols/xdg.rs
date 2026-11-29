@@ -103,8 +103,7 @@ impl XdgShellHandler for De {
     fn move_request(&mut self, _surface: ToplevelSurface, _seat: wl_seat::WlSeat, _s: Serial) {}
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         if self.desktop_mode {
-            let logical =
-                de_api::Size::new(self.output.width as i32, self.output.height as i32);
+            let logical = de_api::Size::new(self.output.width as i32, self.output.height as i32);
             let frame = self.insets.immersive_frame(logical);
             let max_size = Size::<i32, Logical>::from((frame.w, frame.h));
             de_protocols::configure_maximized(&surface, max_size);

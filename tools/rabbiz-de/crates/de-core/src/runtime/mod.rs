@@ -1,5 +1,6 @@
 //! Compositor runtime: state, event loop, rendering, input, power, OSK, and IPC.
 
+pub(crate) mod accessibility;
 pub mod composite;
 pub(crate) mod ctl_ipc;
 pub(crate) mod cursor;

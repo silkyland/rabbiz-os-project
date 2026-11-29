@@ -44,8 +44,8 @@ Configure the Tier 1 simulator viewport, theme, and overlays via environment var
 | `RABBIZ_SIM_DEVICE` | `a21s` (`720x1600`), `muyu` (`1600x2560`), `desktop` (`1280x800`) | `a21s` | Selects physical resolution and form-factor preset |
 | `RABBIZ_SIM_SIZE` | `<W>x<H>` (e.g., `720x1600`, `1080x2400`) | Preset size | Overrides the simulated physical pixel dimensions |
 | `RABBIZ_SIM_THEME` | `light` \| `dark` | `light` | Initial Cream Glass theme palette |
-| `RABBIZ_SIM_CHROME` | `1` \| `0` (`true` \| `false`) | `1` | Draws simulated status bar (`top: 48px`), punch-hole cutout, and gesture pill (`bottom: 32px`) |
-| `RABBIZ_SIM_OSK` | `1` \| `0` (`true` \| `false`) | `0` | Opens the simulated bottom on-screen keyboard (`ime.bottom = 520px`) on startup |
+| `RABBIZ_SIM_CHROME` | `1` \| `0` (`true` \| `false`) | `1` | Draws simulated status bar (`top: 56px`), punch-hole cutout, and gesture pill (`bottom: 32px`) |
+| `RABBIZ_SIM_OSK` | `1` \| `0` (`true` \| `false`) | `0` | Opens the mock keyboard and reserves its visible height from the app viewport (up to `520px` in portrait) |
 
 Example:
 
@@ -61,8 +61,8 @@ While a Tier 1 simulator window is focused:
 | Hotkey (macOS) | Action |
 |---|---|
 | `Cmd+L` | Toggle Cream Glass **Light / Dark** theme live (`AppEvent::ThemeChanged`) |
-| `Cmd+K` | Toggle simulated **On-Screen Keyboard (OSK)** inset (`WindowInsets.ime.bottom` `0 <-> 520px`) |
-| `Cmd+R` | Rotate orientation (**Portrait <-> Landscape**) and recompute `WindowInsets` |
+| `Cmd+K` | Toggle mock **On-Screen Keyboard (OSK)** and resize the app viewport around the reserved keyboard area |
+| `Cmd+R` | Rotate orientation (**Portrait <-> Landscape**) and recompute the device viewport |
 | `Cmd+B` | Toggle simulated system bar & punch-hole **Chrome** overlay |
 | `Cmd+S` | Save a pixel-exact PNG **Screenshot** of the current frame to `./sim-screenshot-<timestamp>.png` |
 | `Cmd+Q` | Trigger graceful save-state hook and **Quit** simulator |
@@ -139,9 +139,9 @@ rabbiz ctl launch org.rabbizos.Calculator
 rabbiz ctl touch tap 360 1240
 rabbiz ctl touch swipe 360 1580 360 900 220
 
-# Inject keyboard text or keycodes
-rabbiz ctl key text "สวัสดี"
-rabbiz ctl key press Escape
+# Inject Linux evdev keycodes (press+release needs two calls)
+rabbiz ctl key 28 down   # Enter down
+rabbiz ctl key 28 up     # Enter release
 
 # Press hardware buttons (power | volume-up | volume-down)
 rabbiz ctl button power
@@ -156,6 +156,20 @@ rabbiz ctl reload-apps
 # Capture a PNG screenshot of the compositor output
 rabbiz ctl screenshot --out /tmp/emu-home.png
 ```
+
+### 3.6 Automated Tier 2 Workflow Gate
+
+`scripts/de_emu_e2e.py` boots an isolated Tier 2 session (temporary `HOME`/XDG dirs, mock system services, dynamic loopback ports) and drives the emulator through the core workflow matrix: keyguard unlock, first-run language selection, Home/Drawer/Recents navigation, app launch/focus, English and Thai OSK commits, HUN + notification shade persistence, Quick Settings keyboard focus and Desktop Mode activation, rotation, foreground-app immersive mode (both compositor system bars hidden), volume OSD, power lock, and unlock. It saves numbered PNG evidence frames plus `results.json` and `compositor.log` under `build/de-emu-e2e/` (or `--out`).
+
+```bash
+# Build the emulator-feature compositor, notes/calculator apps, and OSK, then run the matrix
+python3 scripts/de_emu_e2e.py
+
+# Re-run against already-built target/debug binaries
+python3 scripts/de_emu_e2e.py --no-build
+```
+
+This is host/emulator evidence only (L0/L1); it is not a substitute for A21s device validation.
 
 ---
 

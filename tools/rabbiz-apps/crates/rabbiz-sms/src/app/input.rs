@@ -7,6 +7,37 @@ use super::{Focus, Hit, SmsApp, View};
 
 impl SmsApp {
     pub(super) fn on_event(&mut self, event: AppEvent, ti: &TextInputCtl) -> AppFrame {
+        if let AppEvent::Key { keysym, .. } = &event {
+            if *keysym == 0xff09 || *keysym == 0xfe20 {
+                self.move_accessibility_focus(*keysym == 0xfe20, ti);
+                return AppFrame {
+                    dirty: true,
+                    ..AppFrame::default()
+                };
+            }
+            if (*keysym == 0xff0d || *keysym == 0x20) && self.keyboard_focus_visible {
+                if let Some(id) = self.focus_order.focused() {
+                    if matches!(
+                        id,
+                        super::SMS_NEW
+                            | super::SMS_BACK
+                            | super::SMS_CALL
+                            | super::SMS_SEND
+                            | super::SMS_SEARCH_CLEAR
+                    ) || id >= 0x3000_0000_0000_0000
+                    {
+                        self.activate_accessible(id, ti);
+                    } else {
+                        self.focus_accessible(id, ti);
+                    }
+                    return AppFrame {
+                        dirty: true,
+                        animating: self.transition.is_some(),
+                        ..AppFrame::default()
+                    };
+                }
+            }
+        }
         let mut frame = AppFrame::default();
 
         if let AppEvent::Tick(_) = event {
@@ -31,6 +62,14 @@ impl SmsApp {
         let animating = self.transition.is_some();
 
         match event {
+            AppEvent::Back => {
+                if self.system_back(ti) {
+                    frame.dirty = true;
+                    frame.animating = self.transition.is_some();
+                } else {
+                    self.minimize_pending = true;
+                }
+            }
             AppEvent::TouchDown { pos, .. } => {
                 frame.dirty = true;
                 if animating {
@@ -142,6 +181,12 @@ impl SmsApp {
                 }
                 self.drag_last_y = None;
                 self.drag_origin_y = None;
+            }
+            AppEvent::TouchCancel { .. } => {
+                self.pressed = None;
+                self.drag_last_y = None;
+                self.drag_origin_y = None;
+                frame.dirty = true;
             }
             AppEvent::Scroll { dy, .. } if !animating => {
                 if self.view == View::List {

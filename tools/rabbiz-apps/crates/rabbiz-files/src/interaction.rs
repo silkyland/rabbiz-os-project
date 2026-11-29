@@ -13,6 +13,33 @@ use crate::{Dialog, FilesApp, Focus, Hit, Item, OpKind, SelAct, TextBuf};
 const FLICK_PROJ_PX: f32 = 220.0;
 
 impl FilesApp {
+    /// Consume one semantic Back layer: transient UI first, then history/up.
+    pub(crate) fn system_back(&mut self, ti: &TextInputCtl) -> bool {
+        if self.dialog.is_some() {
+            self.close_dialog(ti);
+        } else if self.menu_open {
+            self.menu_open = false;
+        } else if self.search_open {
+            self.search_open = false;
+            self.search = TextBuf::new("");
+            self.needs_sync = true;
+            if self.focus == Focus::Search {
+                self.focus = Focus::None;
+                ti.deactivate();
+            }
+        } else if self.select_mode {
+            self.select_mode = false;
+            self.selection.clear();
+        } else if self.pending_op.is_some() {
+            self.pending_op = None;
+        } else if self.can_back() {
+            self.go_back();
+        } else {
+            return false;
+        }
+        true
+    }
+
     // ---------------- gestures ----------------
 
     pub(crate) fn gesture(&mut self, ev: GestureEvent, ti: &TextInputCtl) {
@@ -160,7 +187,7 @@ impl FilesApp {
         }
     }
 
-    fn activate_hit(&mut self, hit: Hit, ti: &TextInputCtl) {
+    pub(crate) fn activate_hit(&mut self, hit: Hit, ti: &TextInputCtl) {
         match hit {
             Hit::Back => self.go_back(),
             Hit::Home => self.navigate(self.home.clone()),
@@ -276,6 +303,22 @@ impl FilesApp {
     // ---------------- keys / text ----------------
 
     pub(crate) fn key(&mut self, keysym: u32, utf8: Option<&str>, ti: &TextInputCtl) -> AppFrame {
+        if keysym == 0xff09 || keysym == 0xfe20 {
+            self.move_accessibility_focus(keysym == 0xfe20, ti);
+            return AppFrame {
+                dirty: true,
+                ..AppFrame::default()
+            };
+        }
+        if (keysym == 0xff0d || keysym == 0x20) && self.keyboard_focus_visible {
+            if let Some(id) = self.focus_order.focused() {
+                self.activate_accessible(id, ti);
+                return AppFrame {
+                    dirty: true,
+                    ..AppFrame::default()
+                };
+            }
+        }
         match keysym {
             0xff1b => {
                 // Esc: close topmost layer.

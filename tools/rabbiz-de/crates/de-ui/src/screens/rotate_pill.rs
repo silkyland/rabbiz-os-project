@@ -34,12 +34,7 @@ pub fn render(theme: &Theme) -> Pixels {
     let mut c = Canvas::new(s);
     let r = Rect::new(0, 0, PILL_SIZE, PILL_SIZE);
     c.fill_rounded_rect(r, PILL_SIZE as f32 / 2.0, theme.surface2);
-    chrome::draw_ink_centered(
-        &mut c,
-        "\u{e1c1}",
-        &LabelStyle::icon(24.0, theme.accent),
-        r,
-    );
+    chrome::draw_ink_centered(&mut c, "\u{e1c1}", &LabelStyle::icon(24.0, theme.accent), r);
     c.into_pixels()
 }
 

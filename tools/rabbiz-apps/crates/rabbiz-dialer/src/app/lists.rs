@@ -185,11 +185,7 @@ impl DialerApp {
                 continue;
             }
             let pressed = self.pressed == Some(Hit::ConCall(real));
-            c.fill_rounded_rect(
-                card,
-                28.0,
-                if pressed { t.surface3 } else { t.surface1 },
-            );
+            c.fill_rounded_rect(card, 28.0, if pressed { t.surface3 } else { t.surface1 });
             if pressed {
                 ui::press_overlay(c, t, card, 28.0, 0.08);
             }
@@ -204,7 +200,11 @@ impl DialerApp {
             );
             ui::draw_centered(
                 c,
-                if ct.label.is_empty() { "Mobile" } else { &ct.label },
+                if ct.label.is_empty() {
+                    "Mobile"
+                } else {
+                    &ct.label
+                },
                 &ui::caption(t.text3),
                 Rect::new(card.x + 8, card.y + 130, card.w - 16, 20),
             );

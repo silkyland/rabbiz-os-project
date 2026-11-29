@@ -1,12 +1,12 @@
 //! Design tokens from plan §7.17 (+ §Decision 9 light "Cream Glass" map).
-//! All values are physical px at the 720x1600 panel (multiply by 1.5 for the
-//! tablet seam later — `crate::type_scale::TABLET_SCALE`).
+//! Values are authored at the 720×1600 panel; `metrics::Metrics` scales them
+//! for the current display and form factor.
 //!
 //! Colors are sRGB `[r, g, b, a]`, matching `de-api`'s premultiplied contract
 //! at the paint boundary (callers premultiply where `a < 255`).
 
 /// Active theme palette.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
     pub bg: [u8; 4],
     pub canvas: [u8; 4],

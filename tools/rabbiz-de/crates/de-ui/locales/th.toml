@@ -16,8 +16,14 @@ fingerprint_hint = "แตะเซ็นเซอร์ด้านหลัง
 more_notifications = "อีก +{n} รายการ"
 
 [home]
+title = "หน้าหลัก"
+app_grid = "แอปบนหน้าหลัก"
+pinned_apps = "แอปที่ปักหมุด"
+open_search = "ค้นหาแอปและเว็บ"
+open_drawer = "เปิดรายการแอปทั้งหมด"
 search_pill = "ค้นหา"
 search_hint = "ค้นหาแอปและอื่น ๆ"
+remove_from_home = "เอาออกจากหน้าหลัก"
 
 [drawer]
 title = "แอปทั้งหมด"
@@ -92,6 +98,7 @@ close_app = "ปิดแอป"
 title = "ยินดีต้อนรับ"
 language = "ภาษา"
 finish = "เริ่มใช้งาน"
+save_error = "บันทึกการตั้งค่าไม่สำเร็จ ลองอีกครั้ง"
 
 [settings]
 title = "การตั้งค่า"
@@ -114,4 +121,6 @@ charging = "กำลังชาร์จ"
 [menu]
 wallpaper = "เปลี่ยนวอลเปเปอร์"
 settings = "การตั้งค่า"
+add_to_home = "เพิ่มไปหน้าหลัก"
+remove_from_home = "เอาออกจากหน้าหลัก"
 lock = "ล็อกหน้าจอ"

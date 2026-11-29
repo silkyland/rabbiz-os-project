@@ -281,14 +281,14 @@ impl SmsApp {
         // Circular compose FAB with a soft shadow — same family as the
         // dialer's keypad FAB.
         let fab_d = 88;
-        let fab = Rect::new(
-            w - ui::MARGIN - fab_d,
-            bottom - fab_d - 20,
-            fab_d,
-            fab_d,
-        );
+        let fab = Rect::new(w - ui::MARGIN - fab_d, bottom - fab_d - 20, fab_d, fab_d);
         self.new_msg_rect = fab;
-        let area = Rect::new(0, pill.bottom() + 8, w, (fab.y - 20 - pill.bottom() - 8).max(0));
+        let area = Rect::new(
+            0,
+            pill.bottom() + 8,
+            w,
+            (fab.y - 20 - pill.bottom() - 8).max(0),
+        );
         self.list_area = area;
         self.row_rects.clear();
 
@@ -357,11 +357,7 @@ impl SmsApp {
                 // Unread: name/preview go bold+bright, the timestamp flips
                 // to accent ink and a dot sits ahead of the preview.
                 let hot = unread > 0;
-                let name_style = ui::styled(
-                    23.0,
-                    if hot { 700 } else { 600 },
-                    theme.text,
-                );
+                let name_style = ui::styled(23.0, if hot { 700 } else { 600 }, theme.text);
                 let preview_style = ui::caption(if hot { theme.text } else { theme.text2 });
                 let mut name_right = text_right;
                 let when_style = ui::caption(if hot { theme.accent } else { theme.text2 });
@@ -532,13 +528,7 @@ impl SmsApp {
             ui::press_overlay(canvas, theme, self.back_rect, 24.0, 0.10);
         }
         // Hairline under the bar so the scrolling bubbles read as passing beneath.
-        ui::divider_inset(
-            canvas,
-            theme,
-            0,
-            w,
-            bar.bottom(),
-        );
+        ui::divider_inset(canvas, theme, 0, w, bar.bottom());
     }
 
     fn render_thread(&mut self, canvas: &mut Canvas, theme: &Theme, w: i32, h: i32) {
@@ -587,7 +577,11 @@ impl SmsApp {
                     if let Some(px) = label_px(label, cap_style, None, 1) {
                         let pw = px.size.w + 32;
                         let pill = Rect::new((w - pw) / 2, ey, pw, DAY_SEP_H - 6);
-                        messages.fill_rounded_rect(pill, (DAY_SEP_H - 6) as f32 / 2.0, theme.surface2);
+                        messages.fill_rounded_rect(
+                            pill,
+                            (DAY_SEP_H - 6) as f32 / 2.0,
+                            theme.surface2,
+                        );
                         messages.blit(&px, Point::new((w - px.size.w) / 2, ey + 3));
                     }
                 }

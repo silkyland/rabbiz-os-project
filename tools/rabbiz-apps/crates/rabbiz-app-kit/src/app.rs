@@ -30,6 +30,12 @@ pub enum AppEvent {
         id: i32,
         pos: Point,
     },
+    /// The compositor cancelled the active touch sequence. Apps must clear
+    /// transient interaction state without activating controls.
+    TouchCancel {
+        id: i32,
+        pos: Point,
+    },
     /// Mouse hover motion with no button held (touch never produces this).
     PointerMove {
         pos: Point,
@@ -52,6 +58,9 @@ pub enum AppEvent {
         keysym: u32,
         utf8: Option<String>,
     },
+    /// One semantic system Back action. Distinct from keyboard Escape so
+    /// apps can unwind navigation without changing keyboard editing behavior.
+    Back,
     TextCommit(String),
     TextBackspace(usize),
     Tick(Duration),
@@ -69,6 +78,44 @@ pub trait AppState {
     fn title(&self) -> &'static str;
     fn handle_event(&mut self, event: AppEvent, ti: &TextInputCtl) -> AppFrame;
     fn render(&mut self, canvas: &mut Canvas, theme: &Theme);
+
+    /// Optional semantic controls for accessibility adapters and contract
+    /// tests. Returning `None` explicitly means this app has not yet supplied
+    /// a usable accessibility tree.
+    fn accessibility_snapshot(&self) -> Option<crate::accessibility::AccessibilitySnapshot> {
+        None
+    }
+
+    /// Handle an action requested by an accessibility adapter. Apps opt in
+    /// by validating the semantic node and mapping it to their existing
+    /// control action; unsupported requests are ignored by default.
+    fn handle_accessibility_action(
+        &mut self,
+        _target_node: u64,
+        _action: crate::accessibility::AccessibleAction,
+        _ti: &TextInputCtl,
+    ) -> AppFrame {
+        AppFrame::default()
+    }
+
+    /// Handle an accessibility request with optional action data. The default
+    /// preserves compatibility for apps that only consume the action kind.
+    fn handle_accessibility_request(
+        &mut self,
+        request: crate::accessibility::AccessibleActionRequest,
+        ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.handle_accessibility_action(request.target_node, request.action, ti)
+    }
+
+    /// Consume a pending request to minimize the app window.
+    ///
+    /// Apps return `true` once when Back reaches a persistent app root. The
+    /// runtime performs the minimize; `AppFrame::quit` remains process
+    /// termination (transient overlays may intentionally close on Back).
+    fn take_minimize_request(&mut self) -> bool {
+        false
+    }
 
     /// Work started during rendering can request ticks until its result arrives.
     fn needs_tick(&self) -> bool {

@@ -4,7 +4,11 @@ mod render;
 use std::time::Instant;
 
 use de_design::motion::{bezier_eval, Bezier, BEZIER_ENTER, BEZIER_EXIT};
-use rabbiz_app_kit::{AppEvent, AppFrame, AppState, Canvas, Rect, TextInputCtl, Theme};
+use rabbiz_app_kit::{
+    ui, AccessibilitySnapshot, AccessibleAction, AccessibleActionRequest, AccessibleNode,
+    AccessibleRole, AccessibleState, AppEvent, AppFrame, AppState, Canvas, FocusOrder, Rect,
+    TextInputCtl, Theme,
+};
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose;
 
 use crate::backend::Backend;
@@ -113,6 +117,10 @@ pub struct SmsApp {
     pub(super) to_rect: Rect,
     pub(super) body_rect: Rect,
     pub(super) msg_area: Rect,
+    /// Semantic Back reached the conversation-list root; consumed once by the runtime.
+    pub(super) minimize_pending: bool,
+    focus_order: FocusOrder,
+    keyboard_focus_visible: bool,
 }
 
 impl SmsApp {
@@ -156,6 +164,9 @@ impl SmsApp {
             to_rect: Rect::new(0, 0, 0, 0),
             body_rect: Rect::new(0, 0, 0, 0),
             msg_area: Rect::new(0, 0, 0, 0),
+            minimize_pending: false,
+            focus_order: FocusOrder::default(),
+            keyboard_focus_visible: false,
         };
         // `--to <number>` hand-off from rabbiz-contacts: jump straight into
         // the matching thread, or into a compose view when none exists.
@@ -296,6 +307,23 @@ impl SmsApp {
         });
     }
 
+    /// Consume one semantic Back layer. Focus/IME dismisses first; it never sends.
+    pub(super) fn system_back(&mut self, ti: &TextInputCtl) -> bool {
+        if self.transition.is_some() {
+            return true;
+        }
+        if self.focus != Focus::None {
+            self.focus = Focus::None;
+            ti.deactivate();
+            return true;
+        }
+        if self.view == View::Thread {
+            self.close_thread(ti);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn close_thread(&mut self, ti: &TextInputCtl) {
         ti.deactivate();
         self.focus = Focus::None;
@@ -380,6 +408,318 @@ impl SmsApp {
             Focus::None => {}
         }
     }
+
+    fn semantic_snapshot(&self) -> Option<AccessibilitySnapshot> {
+        const ROOT: u64 = 1;
+        const THREAD_LIST: u64 = 2;
+        let mut nodes = vec![sms_node(
+            ROOT,
+            None,
+            AccessibleRole::Window,
+            "Messages",
+            None,
+            Rect::new(0, 0, 720, 1600),
+            false,
+            vec![],
+        )];
+        let focused = self.focus_order.focused();
+        match self.view {
+            View::List => {
+                nodes.push(sms_node(
+                    THREAD_LIST,
+                    Some(ROOT),
+                    AccessibleRole::List,
+                    "Conversations",
+                    Some(format!("{} conversations", self.filtered_threads().len())),
+                    self.list_area,
+                    false,
+                    vec![],
+                ));
+                nodes.push(sms_node(
+                    SMS_SEARCH,
+                    Some(ROOT),
+                    AccessibleRole::TextField,
+                    "Search conversations",
+                    Some(self.query.clone()),
+                    self.search_rect,
+                    focused == Some(SMS_SEARCH),
+                    vec![AccessibleAction::Focus, AccessibleAction::SetValue],
+                ));
+                if !self.query.is_empty() {
+                    nodes.push(sms_node(
+                        SMS_SEARCH_CLEAR,
+                        Some(ROOT),
+                        AccessibleRole::Button,
+                        "Clear conversation search",
+                        None,
+                        self.search_clear_rect,
+                        focused == Some(SMS_SEARCH_CLEAR),
+                        vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                    ));
+                }
+                nodes.push(sms_node(
+                    SMS_NEW,
+                    Some(ROOT),
+                    AccessibleRole::Button,
+                    "New message",
+                    None,
+                    self.new_msg_rect,
+                    focused == Some(SMS_NEW),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+                let threads = self.filtered_threads();
+                for (index, rect) in &self.row_rects {
+                    let Some((key, peer, last)) = threads.get(*index) else {
+                        continue;
+                    };
+                    let Some(last_message) = self.msgs.get(*last) else {
+                        continue;
+                    };
+                    let id = sms_thread_id(key);
+                    nodes.push(sms_node(
+                        id,
+                        Some(THREAD_LIST),
+                        AccessibleRole::ListItem,
+                        self.display_peer(peer),
+                        Some(last_message.body.clone()),
+                        *rect,
+                        focused == Some(id),
+                        vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                    ));
+                }
+                if !self.status.is_empty() {
+                    nodes.push(sms_node(
+                        SMS_STATUS,
+                        Some(ROOT),
+                        AccessibleRole::StaticText,
+                        "Messaging status",
+                        Some(self.status.clone()),
+                        Rect::ZERO,
+                        false,
+                        vec![],
+                    ));
+                }
+            }
+            View::Thread => {
+                nodes.push(sms_node(
+                    SMS_MESSAGES,
+                    Some(ROOT),
+                    AccessibleRole::List,
+                    "Conversation messages",
+                    Some(format!("{} messages", self.thread_messages().len())),
+                    self.msg_area,
+                    false,
+                    vec![],
+                ));
+                for message in self.thread_messages() {
+                    let sender = if message.outgoing {
+                        "You".to_string()
+                    } else {
+                        self.display_peer(&message.peer)
+                    };
+                    nodes.push(sms_node(
+                        sms_message_id(message.id),
+                        Some(SMS_MESSAGES),
+                        AccessibleRole::ListItem,
+                        sender,
+                        Some(format!(
+                            "{}; {}",
+                            message.body,
+                            crate::model::state_label(message.state)
+                        )),
+                        Rect::ZERO,
+                        false,
+                        vec![],
+                    ));
+                }
+                nodes.push(sms_node(
+                    SMS_BACK,
+                    Some(ROOT),
+                    AccessibleRole::Button,
+                    "Back to conversations",
+                    None,
+                    self.back_rect,
+                    focused == Some(SMS_BACK),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+                if !self.is_new {
+                    nodes.push(sms_node(
+                        SMS_CALL,
+                        Some(ROOT),
+                        AccessibleRole::Button,
+                        format!("Call {}", self.display_peer(&self.peer_label)),
+                        None,
+                        self.call_rect,
+                        focused == Some(SMS_CALL),
+                        vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                    ));
+                } else {
+                    nodes.push(sms_node(
+                        SMS_TO,
+                        Some(ROOT),
+                        AccessibleRole::TextField,
+                        "Recipient phone number",
+                        Some(self.to_draft.clone()),
+                        self.to_rect,
+                        focused == Some(SMS_TO),
+                        vec![AccessibleAction::Focus, AccessibleAction::SetValue],
+                    ));
+                }
+                nodes.push(sms_node(
+                    SMS_BODY,
+                    Some(ROOT),
+                    AccessibleRole::TextField,
+                    "Message text",
+                    Some(self.body_draft.clone()),
+                    self.body_rect,
+                    focused == Some(SMS_BODY),
+                    vec![AccessibleAction::Focus, AccessibleAction::SetValue],
+                ));
+                nodes.push(sms_node(
+                    SMS_SEND,
+                    Some(ROOT),
+                    AccessibleRole::Button,
+                    "Send message",
+                    None,
+                    self.send_rect,
+                    focused == Some(SMS_SEND),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+            }
+        }
+        let tree = AccessibilitySnapshot { root: ROOT, nodes };
+        tree.validate().ok()?;
+        Some(tree)
+    }
+
+    fn sync_accessibility_focus(&mut self) {
+        if let Some(tree) = self.semantic_snapshot() {
+            self.focus_order.set_ids(tree.focusable_ids());
+        }
+    }
+
+    fn thread_messages(&self) -> Vec<&Message> {
+        self.msgs
+            .iter()
+            .filter(|message| crate::model::thread_key(&message.peer) == self.peer_key)
+            .collect()
+    }
+
+    fn move_accessibility_focus(&mut self, reverse: bool, ti: &TextInputCtl) {
+        self.sync_accessibility_focus();
+        if self.keyboard_focus_visible {
+            let _ = self.focus_order.next(reverse);
+        } else if let Some(tree) = self.semantic_snapshot() {
+            let ids = tree.focusable_ids();
+            let id = if reverse {
+                ids.last().copied()
+            } else {
+                ids.first().copied()
+            };
+            if let Some(id) = id {
+                let _ = self.focus_order.focus(id);
+            }
+        }
+        self.keyboard_focus_visible = true;
+        if let Some(id) = self.focus_order.focused() {
+            self.focus_accessible(id, ti);
+        }
+    }
+
+    fn focus_accessible(&mut self, id: u64, ti: &TextInputCtl) {
+        let _ = self.focus_order.focus(id);
+        match id {
+            SMS_SEARCH => self.focus = Focus::Search,
+            SMS_TO => self.focus = Focus::To,
+            SMS_BODY => self.focus = Focus::Body,
+            _ => {}
+        }
+        self.keyboard_focus_visible = true;
+        self.sync_surrounding(ti);
+        if matches!(id, SMS_SEARCH | SMS_TO | SMS_BODY) {
+            let purpose = if id == SMS_TO {
+                ContentPurpose::Phone
+            } else {
+                ContentPurpose::Normal
+            };
+            ti.activate(purpose);
+        }
+    }
+
+    fn activate_accessible(&mut self, id: u64, ti: &TextInputCtl) {
+        match id {
+            SMS_NEW => {
+                self.open_thread(String::new(), String::new(), true);
+                self.sync_accessibility_focus();
+                self.focus_accessible(SMS_TO, ti);
+            }
+            SMS_SEARCH_CLEAR => {
+                self.query.clear();
+                ti.set_surrounding("", 0);
+            }
+            SMS_BACK => self.close_thread(ti),
+            SMS_SEND => self.send(ti),
+            SMS_CALL => self.call_peer(),
+            _ => {
+                let Some((key, peer, _)) = self
+                    .filtered_threads()
+                    .into_iter()
+                    .find(|(key, _, _)| sms_thread_id(key) == id)
+                else {
+                    return;
+                };
+                self.open_thread(key, peer, false);
+            }
+        }
+    }
+}
+
+const SMS_SEARCH: u64 = 10;
+const SMS_SEARCH_CLEAR: u64 = 11;
+const SMS_NEW: u64 = 12;
+const SMS_BACK: u64 = 20;
+const SMS_CALL: u64 = 21;
+const SMS_TO: u64 = 22;
+const SMS_BODY: u64 = 23;
+const SMS_SEND: u64 = 24;
+const SMS_STATUS: u64 = 30;
+const SMS_MESSAGES: u64 = 25;
+
+fn sms_thread_id(key: &str) -> u64 {
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    0x3000_0000_0000_0000 | (hash & 0x0fff_ffff_ffff_ffff)
+}
+
+fn sms_message_id(id: u64) -> u64 {
+    0x4000_0000_0000_0000 | (id & 0x0fff_ffff_ffff_ffff)
+}
+
+fn sms_node(
+    id: u64,
+    parent: Option<u64>,
+    role: AccessibleRole,
+    name: impl Into<String>,
+    value: Option<String>,
+    bounds: Rect,
+    focused: bool,
+    actions: Vec<AccessibleAction>,
+) -> AccessibleNode {
+    AccessibleNode {
+        id,
+        parent,
+        role,
+        name: name.into(),
+        value,
+        bounds,
+        state: AccessibleState {
+            enabled: true,
+            focused,
+            ..AccessibleState::default()
+        },
+        actions,
+    }
 }
 
 impl AppState for SmsApp {
@@ -396,6 +736,84 @@ impl AppState for SmsApp {
 
     fn render(&mut self, canvas: &mut Canvas, theme: &Theme) {
         self.render_frame(canvas, theme);
+        if self.keyboard_focus_visible {
+            if let Some(id) = self.focus_order.focused() {
+                if let Some(node) = self
+                    .semantic_snapshot()
+                    .and_then(|tree| tree.nodes.into_iter().find(|node| node.id == id))
+                {
+                    if !node.bounds.is_empty() {
+                        ui::stroke_rounded(canvas, theme, node.bounds, 14.0, theme.accent, 3);
+                    }
+                }
+            }
+        }
+    }
+
+    fn accessibility_snapshot(&self) -> Option<AccessibilitySnapshot> {
+        self.semantic_snapshot()
+    }
+
+    fn handle_accessibility_action(
+        &mut self,
+        target_node: u64,
+        action: AccessibleAction,
+        ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.handle_accessibility_request(
+            AccessibleActionRequest {
+                target_node,
+                action,
+                value: None,
+            },
+            ti,
+        )
+    }
+
+    fn handle_accessibility_request(
+        &mut self,
+        request: AccessibleActionRequest,
+        ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.sync_accessibility_focus();
+        let Some(tree) = self.semantic_snapshot() else {
+            return AppFrame::default();
+        };
+        let Some(node) = tree
+            .nodes
+            .iter()
+            .find(|node| node.id == request.target_node)
+        else {
+            return AppFrame::default();
+        };
+        if !node.state.enabled || !node.actions.contains(&request.action) {
+            return AppFrame::default();
+        }
+        match request.action {
+            AccessibleAction::Focus => self.focus_accessible(request.target_node, ti),
+            AccessibleAction::Activate => self.activate_accessible(request.target_node, ti),
+            AccessibleAction::SetValue => {
+                let Some(value) = request.value else {
+                    return AppFrame::default();
+                };
+                match request.target_node {
+                    SMS_SEARCH => self.query = value,
+                    SMS_TO => self.to_draft = value,
+                    SMS_BODY => self.body_draft = value,
+                    _ => return AppFrame::default(),
+                }
+                self.focus_accessible(request.target_node, ti);
+            }
+            _ => return AppFrame::default(),
+        }
+        AppFrame {
+            dirty: true,
+            ..AppFrame::default()
+        }
+    }
+
+    fn take_minimize_request(&mut self) -> bool {
+        std::mem::take(&mut self.minimize_pending)
     }
 }
 
@@ -453,10 +871,40 @@ mod tests {
         msgs.push(failed);
         // Alex's two incoming messages are unread — the list row shows
         // the accent dot + bold preview until the thread is opened.
-        for m in msgs.iter_mut().filter(|m| !m.outgoing && m.peer == "0812345678") {
+        for m in msgs
+            .iter_mut()
+            .filter(|m| !m.outgoing && m.peer == "0812345678")
+        {
             m.read = false;
         }
         app.msgs = msgs;
+    }
+
+    #[test]
+    fn touch_cancel_on_send_does_not_send_or_clear_draft() {
+        let mut h = TestHarness::new(SmsApp::new(None));
+        h.state_mut().store_path =
+            std::env::temp_dir().join(format!("rabbiz-sms-cancel-{}", std::process::id()));
+        h.state_mut().msgs.clear();
+        h.state_mut()
+            .open_thread("0812345678".into(), "0812345678".into(), false);
+        h.state_mut().transition = None;
+        h.state_mut().body_draft = "do not send yet".into();
+        let _ = h.render();
+        let before = h.state().msgs.len();
+        let pos = h.state().send_rect.center();
+
+        h.send(AppEvent::TouchDown { id: 5, pos });
+        assert!(matches!(h.state().pressed, Some(Hit::Send)));
+        assert!(h.cancel_touch(5).is_some());
+
+        assert!(h.state().pressed.is_none());
+        assert_eq!(
+            h.state().msgs.len(),
+            before,
+            "cancelled send must not append"
+        );
+        assert_eq!(h.state().body_draft, "do not send yet");
     }
 
     /// Drives the app through list + thread and saves PNGs (the
@@ -511,5 +959,93 @@ mod tests {
         h.state_mut().body_draft = "On my way!".to_string();
         h.save_png(&dir.join("sms-dark-thread.png"))
             .expect("save dark thread shot");
+    }
+}
+
+#[cfg(test)]
+mod semantic_back_regression_tests {
+    use super::*;
+    use rabbiz_app_kit::{AccessibleActionRequest, TestHarness, TextInputCtl};
+
+    #[test]
+    fn accessibility_exposes_conversations_search_and_new_message_without_sending() {
+        let mut h = TestHarness::new(SmsApp::new(None));
+        let _ = h.render();
+        let tree = h.accessibility_snapshot().expect("conversation tree");
+        assert!(tree.validate().is_ok());
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|node| node.name == "Search conversations"));
+        assert!(tree.nodes.iter().any(|node| node.name == "New message"));
+
+        h.key(0xff09, None);
+        assert_eq!(h.state().focus_order.focused(), Some(SMS_SEARCH));
+        let ti = TextInputCtl::headless();
+        h.state_mut().handle_accessibility_request(
+            AccessibleActionRequest {
+                target_node: SMS_SEARCH,
+                action: AccessibleAction::SetValue,
+                value: Some("clinic".into()),
+            },
+            &ti,
+        );
+        assert_eq!(h.state().query, "clinic");
+
+        let before = h.state().msgs.len();
+        h.state_mut()
+            .handle_accessibility_action(SMS_NEW, AccessibleAction::Activate, &ti);
+        assert!(matches!(h.state().view, View::Thread));
+        assert!(h.state().is_new);
+        assert_eq!(h.state().focus_order.focused(), Some(SMS_TO));
+        assert_eq!(h.state().msgs.len(), before);
+        let compose = h.accessibility_snapshot().expect("compose tree");
+        assert!(compose.validate().is_ok());
+        assert!(compose
+            .nodes
+            .iter()
+            .any(|node| node.name == "Recipient phone number"));
+        assert!(compose.nodes.iter().any(|node| node.name == "Message text"));
+        h.state_mut().msgs.push(Message::new(
+            999_991,
+            "12345",
+            "fixture message",
+            false,
+            SmsApp::now_ts(),
+        ));
+        h.state_mut().peer_key = crate::model::thread_key("12345");
+        let messages = h.accessibility_snapshot().expect("message tree");
+        assert!(messages.nodes.iter().any(|node| {
+            node.role == AccessibleRole::ListItem
+                && node
+                    .value
+                    .as_deref()
+                    .is_some_and(|value| value.contains("fixture message"))
+        }));
+    }
+
+    #[test]
+    fn back_defocuses_composer_closes_thread_then_minimizes_without_send() {
+        let mut h = TestHarness::new(SmsApp::new(None));
+        let messages_before = h.state().msgs.len();
+        h.state_mut().view = View::Thread;
+        h.state_mut().focus = Focus::Body;
+        h.state_mut().body_draft = "draft not sent".into();
+
+        h.back();
+        assert!(matches!(h.state().focus, Focus::None));
+        assert!(matches!(h.state().view, View::Thread));
+        assert!(!h.minimize_requested());
+
+        h.back();
+        assert!(h.state().transition.is_some() || matches!(h.state().view, View::List));
+        assert_eq!(h.state().msgs.len(), messages_before);
+        assert!(!h.minimize_requested());
+
+        h.state_mut().transition = None;
+        h.state_mut().view = View::List;
+        h.back();
+        assert!(h.minimize_requested());
+        assert!(!h.quit_requested());
     }
 }

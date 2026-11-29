@@ -16,16 +16,18 @@ mod web;
 use std::time::{Duration, Instant};
 
 use de_api::{Point, Size};
-use de_config::prefs::{search_engine_label, search_url};
 use de_config::Prefs;
+use de_config::prefs::{search_engine_label, search_url};
 use de_design::tokens;
 use de_paint::text;
 use rabbiz_app_kit::{
-    icons, ui, AppEvent, AppFrame, AppState, Canvas, Rect, TextBuffer, TextInputCtl, Theme,
+    AccessibilitySnapshot, AccessibleAction, AccessibleActionRequest, AccessibleNode,
+    AccessibleRole, AccessibleState, AppEvent, AppFrame, AppState, Canvas, FocusOrder, Rect,
+    TextBuffer, TextInputCtl, Theme, icons, ui,
 };
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose;
 
-use apps::{discover_apps, filter_apps, launch_app, open_url_in_browser, AppItem};
+use apps::{AppItem, discover_apps, filter_apps, launch_app, open_url_in_browser};
 use web::{WebHit, WebState, WebWorker};
 
 const PAD: i32 = ui::MARGIN;
@@ -38,6 +40,13 @@ const WEB_CARD_H: i32 = 152;
 const ROW_GAP: i32 = 12;
 const DRAG_SLOP: i32 = 14;
 const AUTO_SEARCH_DEBOUNCE: Duration = Duration::from_millis(450);
+const A11Y_ROOT: u64 = 1;
+const A11Y_BACK: u64 = 10;
+const A11Y_SEARCH: u64 = 11;
+const A11Y_CLEAR: u64 = 12;
+const A11Y_OPEN_ENGINE: u64 = 13;
+const A11Y_APP_BASE: u64 = 1_000;
+const A11Y_WEB_BASE: u64 = 2_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Hit {
@@ -88,13 +97,14 @@ struct SearchApp {
     pending_web_at: Option<Instant>,
     last_edit: Instant,
     should_quit: bool,
+    focus_order: FocusOrder,
 }
 
 impl SearchApp {
     fn new() -> Self {
         let prefs = Prefs::load();
         let installed = discover_apps();
-        Self {
+        let mut app = Self {
             size: Size::new(720, 1600),
             prefs,
             installed,
@@ -108,7 +118,11 @@ impl SearchApp {
             pending_web_at: None,
             last_edit: Instant::now(),
             should_quit: false,
-        }
+            focus_order: FocusOrder::default(),
+        };
+        app.refresh_focus_order();
+        let _ = app.focus_order.focus(A11Y_SEARCH);
+        app
     }
 
     fn back_rect(&self) -> Rect {
@@ -243,6 +257,7 @@ impl SearchApp {
         } else {
             self.pending_web_at = Some(Instant::now() + AUTO_SEARCH_DEBOUNCE);
         }
+        self.refresh_focus_order();
     }
 
     fn trigger_web_search_now(&mut self) {
@@ -254,18 +269,32 @@ impl SearchApp {
         }
     }
 
+    /// Semantic Back unwinds query/focus one layer at a time, then closes the
+    /// transient Search overlay process (Search is not a Recents app).
+    fn system_back(&mut self, ti: &TextInputCtl) {
+        if !self.query.is_empty() {
+            self.query.clear();
+            self.after_query_change(ti);
+        } else if self.focused {
+            self.focused = false;
+            ti.deactivate();
+        } else {
+            ti.deactivate();
+            self.should_quit = true;
+        }
+    }
+
     fn activate_hit(&mut self, hit: Hit, ti: &TextInputCtl) {
         match hit {
-            Hit::Back => {
-                ti.deactivate();
-                self.should_quit = true;
-            }
+            Hit::Back => self.system_back(ti),
             Hit::SearchField => {
+                let _ = self.focus_order.focus(A11Y_SEARCH);
                 self.focused = true;
                 ti.activate(ContentPurpose::Normal);
                 ti.set_surrounding(self.query.as_str(), self.query.cursor());
             }
             Hit::Clear => {
+                let _ = self.focus_order.focus(A11Y_SEARCH);
                 self.query.clear();
                 self.after_query_change(ti);
                 self.focused = true;
@@ -308,6 +337,183 @@ impl SearchApp {
             quit: self.should_quit,
         }
     }
+
+    fn refresh_focus_order(&mut self) {
+        let mut ids = vec![A11Y_BACK, A11Y_SEARCH];
+        if !self.query.is_empty() {
+            ids.push(A11Y_CLEAR);
+        }
+        let (items, _) = self.layout_cards();
+        for item in items {
+            if !self.visible_result_rect(item.rect).is_empty() {
+                match item.hit {
+                    Hit::App(index) => ids.push(A11Y_APP_BASE + index as u64),
+                    Hit::OpenEngine => ids.push(A11Y_OPEN_ENGINE),
+                    Hit::WebResult(index) => ids.push(A11Y_WEB_BASE + index as u64),
+                    _ => {}
+                }
+            }
+        }
+        self.focus_order.set_ids(ids);
+        if self.focus_order.focused().is_none() {
+            let _ = self.focus_order.focus(A11Y_SEARCH);
+        }
+    }
+
+    fn visible_result_rect(&self, rect: Rect) -> Rect {
+        let left = rect.x.max(0);
+        let top = rect.y.max(CONTENT_Y);
+        let right = rect.right().min(self.size.w);
+        let bottom = rect.bottom().min(self.size.h - ui::BOTTOM_SAFE);
+        if right <= left || bottom <= top {
+            Rect::ZERO
+        } else {
+            Rect::new(left, top, right - left, bottom - top)
+        }
+    }
+
+    fn accessibility_hit(&self, target: u64) -> Option<Hit> {
+        match target {
+            A11Y_BACK => Some(Hit::Back),
+            A11Y_SEARCH => Some(Hit::SearchField),
+            A11Y_CLEAR if !self.query.is_empty() => Some(Hit::Clear),
+            A11Y_OPEN_ENGINE if !self.query.as_str().trim().is_empty() => Some(Hit::OpenEngine),
+            id if id >= A11Y_APP_BASE && id < A11Y_WEB_BASE => {
+                Some(Hit::App((id - A11Y_APP_BASE) as usize))
+            }
+            id if id >= A11Y_WEB_BASE => Some(Hit::WebResult((id - A11Y_WEB_BASE) as usize)),
+            _ => None,
+        }
+    }
+
+    fn node(
+        id: u64,
+        parent: u64,
+        role: AccessibleRole,
+        name: String,
+        value: Option<String>,
+        bounds: Rect,
+        focused: bool,
+    ) -> AccessibleNode {
+        AccessibleNode {
+            id,
+            parent: Some(parent),
+            role,
+            name,
+            value,
+            bounds,
+            state: AccessibleState {
+                enabled: true,
+                focused,
+                ..AccessibleState::default()
+            },
+            actions: vec![AccessibleAction::Focus, AccessibleAction::Activate],
+        }
+    }
+
+    fn semantic_tree(&self) -> AccessibilitySnapshot {
+        let focused = self.focus_order.focused();
+        let mut nodes = vec![AccessibleNode {
+            id: A11Y_ROOT,
+            parent: None,
+            role: AccessibleRole::Window,
+            name: "Search".into(),
+            value: None,
+            bounds: Rect::new(0, 0, self.size.w, self.size.h),
+            state: AccessibleState::default(),
+            actions: vec![],
+        }];
+        nodes.push(Self::node(
+            A11Y_BACK,
+            A11Y_ROOT,
+            AccessibleRole::Button,
+            "Back".into(),
+            None,
+            self.back_rect(),
+            focused == Some(A11Y_BACK),
+        ));
+        let mut search = Self::node(
+            A11Y_SEARCH,
+            A11Y_ROOT,
+            AccessibleRole::TextField,
+            "Search apps and web".into(),
+            Some(self.query.as_str().into()),
+            self.field_rect(),
+            focused == Some(A11Y_SEARCH),
+        );
+        search.actions.push(AccessibleAction::SetValue);
+        nodes.push(search);
+        if !self.query.is_empty() {
+            nodes.push(Self::node(
+                A11Y_CLEAR,
+                A11Y_ROOT,
+                AccessibleRole::Button,
+                "Clear search".into(),
+                None,
+                self.clear_rect(),
+                focused == Some(A11Y_CLEAR),
+            ));
+        }
+
+        let (items, _) = self.layout_cards();
+        let mut result_nodes = Vec::new();
+        for item in items {
+            let bounds = self.visible_result_rect(item.rect);
+            if bounds.is_empty() {
+                continue;
+            }
+            let (id, name) = match item.hit {
+                Hit::App(index) => {
+                    let q = self.query.as_str();
+                    let matched = filter_apps(&self.installed, q);
+                    let Some(app) = matched.get(index) else {
+                        continue;
+                    };
+                    (
+                        A11Y_APP_BASE + index as u64,
+                        if app.name.trim().is_empty() {
+                            app.id.clone()
+                        } else {
+                            app.name.clone()
+                        },
+                    )
+                }
+                Hit::OpenEngine => {
+                    let engine = search_engine_label(&self.prefs.search_engine);
+                    (
+                        A11Y_OPEN_ENGINE,
+                        format!("Open {} in {engine}", self.query.as_str().trim()),
+                    )
+                }
+                Hit::WebResult(index) => {
+                    let Some(hit) = self.web.hits.get(index) else {
+                        continue;
+                    };
+                    (
+                        A11Y_WEB_BASE + index as u64,
+                        format!("{} — {}", hit.domain, hit.title),
+                    )
+                }
+                _ => continue,
+            };
+            result_nodes.push(Self::node(
+                id,
+                A11Y_ROOT,
+                AccessibleRole::Button,
+                name,
+                None,
+                bounds,
+                focused == Some(id),
+            ));
+        }
+        nodes.extend(result_nodes);
+        nodes[0].bounds = Rect::new(0, 0, self.size.w, self.size.h);
+        nodes[0].name = "Search".into();
+        AccessibilitySnapshot {
+            root: A11Y_ROOT,
+            nodes,
+        }
+    }
 }
 
 impl AppState for SearchApp {
@@ -325,6 +531,10 @@ impl AppState for SearchApp {
 
     fn handle_event(&mut self, event: AppEvent, ti: &TextInputCtl) -> AppFrame {
         match event {
+            AppEvent::Back => {
+                self.system_back(ti);
+                self.frame(true)
+            }
             AppEvent::TouchDown { id, pos } => {
                 let hit = self.hit_at(pos);
                 self.touch = Some(TouchTrack {
@@ -363,6 +573,13 @@ impl AppState for SearchApp {
                 }
                 self.frame(false)
             }
+            AppEvent::TouchCancel { id, .. } => {
+                if self.touch.as_ref().is_some_and(|t| t.id == id) {
+                    self.touch = None;
+                    return self.frame(true);
+                }
+                self.frame(false)
+            }
             AppEvent::Scroll { dy, .. } => {
                 let max_s = self.max_scroll();
                 self.scroll = (self.scroll + (dy * 32.0).round() as i32).clamp(0, max_s);
@@ -385,6 +602,20 @@ impl AppState for SearchApp {
             }
             AppEvent::Key { keysym, utf8 } => {
                 match keysym {
+                    0xff09 | 0xfe20 => {
+                        self.refresh_focus_order();
+                        let reverse = keysym == 0xfe20;
+                        if let Some(id) = self.focus_order.next(reverse) {
+                            self.focused = id == A11Y_SEARCH;
+                            if self.focused {
+                                ti.activate(ContentPurpose::Normal);
+                                ti.set_surrounding(self.query.as_str(), self.query.cursor());
+                            } else {
+                                ti.deactivate();
+                            }
+                        }
+                        return self.frame(true);
+                    }
                     0xff1b => {
                         if !self.query.is_empty() {
                             self.query.clear();
@@ -396,9 +627,28 @@ impl AppState for SearchApp {
                         return self.frame(true);
                     }
                     0xff0d => {
-                        ti.deactivate();
-                        self.focused = false;
-                        self.trigger_web_search_now();
+                        let target = self.focus_order.focused().unwrap_or(A11Y_SEARCH);
+                        if target == A11Y_SEARCH {
+                            ti.deactivate();
+                            self.focused = false;
+                            self.trigger_web_search_now();
+                        } else if let Some(hit) = self.accessibility_hit(target) {
+                            self.activate_hit(hit, ti);
+                        }
+                        return self.frame(true);
+                    }
+                    0x20 => {
+                        let target = self.focus_order.focused().unwrap_or(A11Y_SEARCH);
+                        if target != A11Y_SEARCH {
+                            if let Some(hit) = self.accessibility_hit(target) {
+                                self.activate_hit(hit, ti);
+                                return self.frame(true);
+                            }
+                        }
+                        if let Some(s) = utf8.filter(|s| !s.is_empty()) {
+                            self.query.insert(&s);
+                            self.after_query_change(ti);
+                        }
                         return self.frame(true);
                     }
                     0xff08 => {
@@ -450,6 +700,9 @@ impl AppState for SearchApp {
                     self.web = snap;
                     dirty = true;
                 }
+                if dirty {
+                    self.refresh_focus_order();
+                }
                 self.frame(dirty)
             }
             AppEvent::PointerMove { .. } | AppEvent::PointerButton { .. } => self.frame(false),
@@ -458,6 +711,7 @@ impl AppState for SearchApp {
 
     fn render(&mut self, c: &mut Canvas, t: &Theme) {
         self.size = c.size();
+        self.refresh_focus_order();
         c.fill_rect(Rect::new(0, 0, self.size.w, self.size.h), t.bg);
 
         // 1. Scrollable results area first (clipped below CONTENT_Y by sticky header).
@@ -607,17 +861,188 @@ impl AppState for SearchApp {
                 Some(text_w),
             );
         } else {
-            ui::draw_text(
-                c,
-                q,
-                &ui::body(t.text),
-                text_x,
-                field.y + 22,
-                Some(text_w),
-            );
+            ui::draw_text(c, q, &ui::body(t.text), text_x, field.y + 22, Some(text_w));
             let clr = self.clear_rect();
             ui::draw_centered(c, icons::CLOSE, &text::LabelStyle::icon(26.0, t.text3), clr);
         }
+
+        if let Some(id) = self.focus_order.focused() {
+            if let Some(node) = self.semantic_tree().nodes.iter().find(|node| node.id == id) {
+                ui::stroke_rounded(c, t, node.bounds, 22.0, t.accent, 3);
+            }
+        }
+    }
+
+    fn accessibility_snapshot(&self) -> Option<AccessibilitySnapshot> {
+        Some(self.semantic_tree())
+    }
+
+    fn handle_accessibility_action(
+        &mut self,
+        target_node: u64,
+        action: AccessibleAction,
+        ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.refresh_focus_order();
+        let tree = self.semantic_tree();
+        let Some(node) = tree.nodes.iter().find(|node| node.id == target_node) else {
+            return AppFrame::default();
+        };
+        if !node.actions.contains(&action) {
+            return AppFrame::default();
+        }
+        match action {
+            AccessibleAction::Focus => {
+                if !self.focus_order.focus(target_node) {
+                    return AppFrame::default();
+                }
+                self.focused = target_node == A11Y_SEARCH;
+                if self.focused {
+                    ti.activate(ContentPurpose::Normal);
+                    ti.set_surrounding(self.query.as_str(), self.query.cursor());
+                } else {
+                    ti.deactivate();
+                }
+            }
+            AccessibleAction::Activate => {
+                let Some(hit) = self.accessibility_hit(target_node) else {
+                    return AppFrame::default();
+                };
+                let _ = self.focus_order.focus(target_node);
+                self.activate_hit(hit, ti);
+            }
+            _ => return AppFrame::default(),
+        }
+        self.frame(true)
+    }
+
+    fn handle_accessibility_request(
+        &mut self,
+        request: AccessibleActionRequest,
+        ti: &TextInputCtl,
+    ) -> AppFrame {
+        if request.target_node == A11Y_SEARCH && request.action == AccessibleAction::SetValue {
+            self.refresh_focus_order();
+            let valid = self.semantic_tree().nodes.iter().any(|node| {
+                node.id == A11Y_SEARCH && node.actions.contains(&AccessibleAction::SetValue)
+            });
+            let Some(value) = request.value else {
+                return AppFrame::default();
+            };
+            if !valid {
+                return AppFrame::default();
+            }
+            self.query.clear();
+            self.query.insert(&value);
+            let _ = self.focus_order.focus(A11Y_SEARCH);
+            self.focused = true;
+            self.after_query_change(ti);
+            ti.activate(ContentPurpose::Normal);
+            ti.set_surrounding(self.query.as_str(), self.query.cursor());
+            return self.frame(true);
+        }
+        self.handle_accessibility_action(request.target_node, request.action, ti)
+    }
+}
+
+#[cfg(test)]
+mod accessibility_tests {
+    use super::*;
+    use rabbiz_app_kit::TestHarness;
+
+    #[test]
+    fn snapshot_exposes_search_and_visible_results_with_valid_focus_order() {
+        let mut app = SearchApp::new();
+        app.installed = vec![AppItem {
+            id: "rabbiz-clock.desktop".into(),
+            name: "Clock".into(),
+            exec: "rabbiz-clock".into(),
+        }];
+        app.query.insert("clock");
+        app.after_query_change(&TextInputCtl::default());
+        let snapshot = app.accessibility_snapshot().unwrap();
+        assert_eq!(snapshot.validate(), Ok(()));
+        assert!(snapshot.nodes.iter().any(|node| {
+            node.id == A11Y_SEARCH
+                && node.role == AccessibleRole::TextField
+                && node.value.as_deref() == Some("clock")
+        }));
+        assert!(snapshot.nodes.iter().any(|node| {
+            node.id == A11Y_APP_BASE
+                && node.role == AccessibleRole::Button
+                && node.name == "Clock"
+                && node.bounds.h > 0
+        }));
+        assert!(
+            snapshot
+                .focusable_ids()
+                .contains(&app.focus_order.focused().unwrap())
+        );
+    }
+
+    #[test]
+    fn accessible_search_focus_and_activation_share_normal_input_path() {
+        let mut h = TestHarness::new(SearchApp::new());
+        let ti = TextInputCtl::default();
+        let frame =
+            h.state_mut()
+                .handle_accessibility_action(A11Y_SEARCH, AccessibleAction::Focus, &ti);
+        assert!(frame.dirty);
+        assert!(h.state().focused);
+        assert_eq!(h.state().focus_order.focused(), Some(A11Y_SEARCH));
+        let frame = h.state_mut().handle_accessibility_request(
+            AccessibleActionRequest {
+                target_node: A11Y_SEARCH,
+                action: AccessibleAction::SetValue,
+                value: Some("clock".into()),
+            },
+            &ti,
+        );
+        assert!(frame.dirty);
+        assert_eq!(h.state().query.as_str(), "clock");
+        assert!(ti.is_active());
+        let frame =
+            h.state_mut()
+                .handle_accessibility_action(999_999, AccessibleAction::Activate, &ti);
+        assert!(!frame.dirty, "stale hidden controls must be ignored");
+    }
+
+    #[test]
+    fn keyboard_traversal_moves_between_back_and_search() {
+        let mut h = TestHarness::new(SearchApp::new());
+        h.key(0xff09, None);
+        assert_eq!(h.state().focus_order.focused(), Some(A11Y_BACK));
+        assert!(!h.state().focused);
+        h.key(0xfe20, None);
+        assert_eq!(h.state().focus_order.focused(), Some(A11Y_SEARCH));
+        assert!(h.state().focused);
+    }
+
+    #[test]
+    fn space_activates_focused_back_control() {
+        let mut h = TestHarness::new(SearchApp::new());
+        h.key(0xff09, None);
+        assert_eq!(h.state().focus_order.focused(), Some(A11Y_BACK));
+        let frame = h.key(0x20, Some(" "));
+        assert!(frame.quit);
+        assert!(h.quit_requested());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touch_cancel_clears_tracking_without_activation() {
+        let mut h = rabbiz_app_kit::TestHarness::new(SearchApp::new());
+        let pos = Point::new(360, 500);
+        h.send(AppEvent::TouchDown { id: 2, pos });
+        assert!(h.state().touch.is_some());
+        assert!(h.cancel_touch(2).is_some());
+        assert!(h.state().touch.is_none());
+        assert!(h.state().query.as_str().is_empty());
+        assert!(!h.state().should_quit);
     }
 }
 
@@ -630,4 +1055,33 @@ fn main() {
         rabbiz_app_kit::mcp::serve(cli::TOOLS, "rabbiz-search", "0.1.0");
     }
     rabbiz_app_kit::run_app(SearchApp::new());
+}
+
+#[cfg(test)]
+mod semantic_back_regression_tests {
+    use super::*;
+    use rabbiz_app_kit::TestHarness;
+
+    #[test]
+    fn back_clears_query_defocuses_then_quits_at_root() {
+        let mut h = TestHarness::new(SearchApp::new());
+        h.state_mut().query.insert("rabbiz");
+
+        h.back();
+        assert!(h.state().query.is_empty());
+        assert!(h.state().focused);
+        assert!(!h.quit_requested());
+        assert!(!h.minimize_requested());
+
+        h.back();
+        assert!(!h.state().focused);
+        assert!(!h.quit_requested());
+        assert!(!h.minimize_requested());
+
+        let frame = h.back();
+        assert!(frame.quit);
+        assert!(h.quit_requested());
+        assert!(!h.minimize_requested());
+        assert!(h.state().should_quit);
+    }
 }

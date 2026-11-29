@@ -264,6 +264,39 @@ pub(crate) fn render(app: &CalcApp, canvas: &mut Canvas, theme: &Theme) {
     } else {
         draw_history_button(app, canvas, theme, w);
     }
+    if let Some(focused) = app.focus_order.focused() {
+        let target = if app.history_open {
+            let panel = history_panel(w, h, hist_p);
+            let layout = history_layout(panel, app.history.len());
+            if focused == 6 {
+                Some(layout.clear)
+            } else if focused >= 3000 {
+                layout
+                    .rows
+                    .get((focused - 3000) as usize)
+                    .map(|row| row.translate(0, layout.viewport.y - app.hist_scroll.offset_i32()))
+            } else {
+                None
+            }
+        } else if focused == 4 {
+            Some(history_btn_rect(w))
+        } else if (1000..1020).contains(&focused) {
+            layout.keys.get((focused - 1000) as usize).map(|key| key.rect)
+        } else {
+            None
+        };
+        if let Some(target) = target {
+            draw_focus_ring(canvas, target, theme.text);
+        }
+    }
+}
+
+fn draw_focus_ring(canvas: &mut Canvas, target: Rect, color: [u8; 4]) {
+    let outer = Rect::new(target.x - 3, target.y - 3, target.w + 6, target.h + 6);
+    canvas.fill_rect(Rect::new(outer.x, outer.y, outer.w, 2), color);
+    canvas.fill_rect(Rect::new(outer.x, outer.bottom() - 2, outer.w, 2), color);
+    canvas.fill_rect(Rect::new(outer.x, outer.y, 2, outer.h), color);
+    canvas.fill_rect(Rect::new(outer.right() - 2, outer.y, 2, outer.h), color);
 }
 
 fn draw_history_button(app: &CalcApp, canvas: &mut Canvas, theme: &Theme, w: i32) {

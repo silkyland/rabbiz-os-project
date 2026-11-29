@@ -86,6 +86,7 @@ fn render_scene(name: &str, size: Size, s: &de_ui::i18n::Strings) -> Option<Pixe
                 dock: &dock,
                 page: 0,
                 page_count: 2,
+                removing_app: false,
             };
             Some(de_ui::home::render(size, s, t, &m))
         }
@@ -178,6 +179,7 @@ fn render_scene(name: &str, size: Size, s: &de_ui::i18n::Strings) -> Option<Pixe
                         brightness_available: true,
                         volume_available: true,
                         feedback: None,
+                        focus: None,
                     };
                     de_ui::panels::render_quick(size, s, t, &blurred, "16:11", "Mon, 16 Nov", &m)
                 } else {
@@ -327,7 +329,21 @@ fn render_scene(name: &str, size: Size, s: &de_ui::i18n::Strings) -> Option<Pixe
             Some(c.into_pixels())
         }
         "error" => Some(de_ui::error::render(size, s, t, "com.example.app")),
-        "first_run" => Some(de_ui::first_run::render(size, s, t)),
+        "first_run" => {
+            let form_factor = if size.w.min(size.h) >= 900 {
+                de_design::motion::FormFactor::Tablet
+            } else {
+                de_design::motion::FormFactor::Handset
+            };
+            Some(de_ui::first_run::render(
+                size,
+                s,
+                t,
+                form_factor,
+                s.locale,
+                false,
+            ))
+        }
         "settings" => Some(de_ui::settings::render_index(size, s, t, "09:41")),
         "morph-open" | "morph-close" => Some(morph_strip(size, s, name == "morph-open")),
         _ => None,

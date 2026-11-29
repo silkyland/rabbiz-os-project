@@ -19,7 +19,6 @@ pub enum Screen {
     Screenshot,
     Error,
     FirstRun,
-    Settings,
 }
 
 impl Screen {
@@ -41,7 +40,6 @@ impl Screen {
             Self::Screenshot => Transition::Screenshot,
             Self::Error => Transition::Error,
             Self::FirstRun => Transition::FirstRun,
-            Self::Settings => Transition::Settings,
         }
     }
 }
@@ -118,7 +116,6 @@ mod tests {
             (Screen::Screenshot, Fast),
             (Screen::Error, Default),
             (Screen::FirstRun, Slow),
-            (Screen::Settings, Slow),
         ] {
             assert_eq!(screen.transition().timing().tier, tier, "{screen:?}");
         }
@@ -139,9 +136,9 @@ mod tests {
         let mut n = Nav::new();
         n.booted();
         n.unlock();
-        n.go(Screen::Settings);
+        n.go(Screen::Drawer);
         n.go(Screen::Search);
-        assert_eq!(n.back(), Screen::Settings);
+        assert_eq!(n.back(), Screen::Drawer);
         assert_eq!(n.back(), Screen::Home);
         assert_eq!(n.back(), Screen::Home); // empty stack stays
     }

@@ -913,7 +913,18 @@ mod tests {
         let cmd = build_qemu_vm_command(&a21s, Path::new("/tmp/rabbiz-os-arm64.qcow2"));
         assert_eq!(cmd[0], "qemu-system-aarch64");
         assert!(cmd.iter().any(|a| a.contains("virtio-gpu-pci,xres=720,yres=1600")));
-        assert!(cmd.iter().any(|a| a.contains("hostfwd=tcp::5910-:5910")));
+        assert!(
+            cmd.iter()
+                .any(|a| a.contains("hostfwd=tcp:127.0.0.1:5910-:5910"))
+        );
+        assert!(
+            cmd.iter()
+                .any(|a| a.contains("hostfwd=tcp:127.0.0.1:5911-:5911"))
+        );
+        assert!(
+            cmd.iter()
+                .any(|a| a.contains("hostfwd=tcp:127.0.0.1:2222-:22"))
+        );
 
         let _ = std::fs::remove_dir_all(&avd_root);
     }

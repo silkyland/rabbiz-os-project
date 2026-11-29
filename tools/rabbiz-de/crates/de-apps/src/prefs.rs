@@ -40,6 +40,19 @@ impl AppPrefs {
         &self.prefs
     }
 
+    /// Save language selection and mark the first-run flow complete.
+    pub fn finish_first_run(&mut self, language: &str) -> Result<(), String> {
+        self.prefs.finish_first_run(language)
+    }
+
+    /// Persist the legacy catalog-expanded Home order once after discovery.
+    pub fn initialize_home_layout(&mut self, visible_grid: &[String]) {
+        if !self.prefs.home_layout_initialized {
+            self.prefs.initialize_home_layout(visible_grid);
+            let _ = self.prefs.save();
+        }
+    }
+
     /// Flip hide state for `desktop_id`, persist, return the new state.
     pub fn toggle_hidden(&mut self, desktop_id: &str) -> bool {
         let now = !self.prefs.is_hidden(desktop_id);
@@ -82,6 +95,18 @@ impl AppPrefs {
     /// Unpin from dock; persists.
     pub fn unpin(&mut self, desktop_id: &str) {
         self.prefs.unpin_dock(desktop_id);
+        let _ = self.prefs.save();
+    }
+
+    /// Add an app to the end of Home, saving explicit membership immediately.
+    pub fn add_to_home(&mut self, desktop_id: &str) {
+        self.prefs.add_to_home(desktop_id);
+        let _ = self.prefs.save();
+    }
+
+    /// Remove an app from Home and dock while keeping it in the drawer.
+    pub fn remove_from_home(&mut self, desktop_id: &str) {
+        self.prefs.remove_from_home(desktop_id);
         let _ = self.prefs.save();
     }
 

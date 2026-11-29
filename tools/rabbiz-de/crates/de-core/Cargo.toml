@@ -13,6 +13,8 @@ default = []
 emu = ["de-system/emu"]
 
 [dependencies]
+accesskit.workspace = true
+accesskit_unix.workspace = true
 libc.workspace = true
 de-api.workspace = true
 de-backend.workspace = true

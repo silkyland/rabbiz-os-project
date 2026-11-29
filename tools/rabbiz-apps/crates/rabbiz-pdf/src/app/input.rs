@@ -2,10 +2,13 @@
 
 use std::time::Instant;
 
-use de_api::Point;
+use de_api::{Point, Rect};
 use de_design::motion::{bezier_eval, BEZIER_STANDARD};
 use rabbiz_app_kit::ui;
-use rabbiz_app_kit::{AppEvent, AppFrame, AppState, Canvas, TextInputCtl, Theme};
+use rabbiz_app_kit::{
+    AccessibleAction, AccessibleActionRequest, AppEvent, AppFrame, AppState, Canvas, TextInputCtl,
+    Theme,
+};
 
 use crate::view;
 
@@ -117,6 +120,7 @@ impl PdfApp {
     }
 
     fn touch_down(&mut self, id: i32, pos: Point) {
+        self.keyboard_focus_visible = false;
         if self.touch.is_some() {
             return;
         }
@@ -349,6 +353,28 @@ impl PdfApp {
         }
     }
 
+    fn touch_cancel(&mut self, id: i32) {
+        self.picker_action_pressed = false;
+        self.rescan_pressed = false;
+        self.retry_pressed = false;
+        self.back_pressed = false;
+        self.grid_pressed = false;
+        self.nav_pressed = None;
+        self.pressed_file = None;
+
+        let Some(t) = self.touch else {
+            return;
+        };
+        if t.id != id {
+            return;
+        }
+        self.touch = None;
+        if self.screen == Screen::Viewer && t.mode == Gesture::Swipe && self.drag_dx != 0.0 {
+            self.settle = Some((self.drag_dx, 0.0));
+            self.drag_dx = 0.0;
+        }
+    }
+
     fn leave_chrome(&mut self) {
         match self.screen {
             Screen::Viewer | Screen::Error => self.go_picker(),
@@ -357,7 +383,7 @@ impl PdfApp {
         }
     }
 
-    fn nav_action(&mut self, btn: NavBtn) {
+    pub(super) fn nav_action(&mut self, btn: NavBtn) {
         match btn {
             NavBtn::Prev => self.commit_page(-1, 0.0),
             NavBtn::Next => self.commit_page(1, 0.0),
@@ -367,7 +393,7 @@ impl PdfApp {
         }
     }
 
-    fn enter_overview(&mut self) {
+    pub(super) fn enter_overview(&mut self) {
         self.screen = Screen::Overview;
         self.anim = Some(Anim { open: true, t: 0.0 });
         self.ov_scroll = 0.0;
@@ -438,6 +464,18 @@ impl AppState for PdfApp {
 
     fn handle_event(&mut self, event: AppEvent, _ti: &TextInputCtl) -> AppFrame {
         match event {
+            AppEvent::Back => {
+                if self.system_back() {
+                    AppFrame {
+                        dirty: true,
+                        animating: self.busy(),
+                        quit: false,
+                    }
+                } else {
+                    self.minimize_pending = true;
+                    AppFrame::default()
+                }
+            }
             AppEvent::TouchDown { id, pos } => {
                 self.pump();
                 self.touch_down(id, pos);
@@ -464,7 +502,35 @@ impl AppState for PdfApp {
                     quit: false,
                 }
             }
+            AppEvent::TouchCancel { id, .. } => {
+                self.touch_cancel(id);
+                self.pump();
+                AppFrame {
+                    dirty: true,
+                    animating: self.busy(),
+                    quit: false,
+                }
+            }
             AppEvent::Key { keysym, .. } => {
+                if matches!(keysym, 0xff09 | 0xfe20) {
+                    let _ = self.move_accessibility_focus(keysym == 0xfe20);
+                    return AppFrame {
+                        dirty: true,
+                        animating: self.busy(),
+                        quit: false,
+                    };
+                }
+                if matches!(keysym, 0xff0d | 0xff8d | 0x20) && self.keyboard_focus_visible {
+                    if let Some(id) = self.focus_order.focused() {
+                        if self.activate_accessible(id) {
+                            return AppFrame {
+                                dirty: true,
+                                animating: self.busy(),
+                                quit: false,
+                            };
+                        }
+                    }
+                }
                 match self.screen {
                     Screen::Viewer => match keysym {
                         0xff1b | 0xff08 => self.go_picker(), // Esc / Backspace
@@ -501,6 +567,72 @@ impl AppState for PdfApp {
         }
     }
 
+    fn take_minimize_request(&mut self) -> bool {
+        std::mem::take(&mut self.minimize_pending)
+    }
+
+    fn accessibility_snapshot(&self) -> Option<rabbiz_app_kit::AccessibilitySnapshot> {
+        self.semantic_snapshot()
+    }
+
+    fn handle_accessibility_action(
+        &mut self,
+        target_node: u64,
+        action: AccessibleAction,
+        ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.handle_accessibility_request(
+            AccessibleActionRequest {
+                target_node,
+                action,
+                value: None,
+            },
+            ti,
+        )
+    }
+
+    fn handle_accessibility_request(
+        &mut self,
+        request: AccessibleActionRequest,
+        _ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.sync_accessibility_focus();
+        let Some(snapshot) = self.semantic_snapshot() else {
+            return AppFrame::default();
+        };
+        let Some(node) = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == request.target_node)
+        else {
+            return AppFrame::default();
+        };
+        if !node.state.enabled || !node.actions.contains(&request.action) {
+            return AppFrame::default();
+        }
+        match request.action {
+            AccessibleAction::Focus => {
+                if !self.focus_accessible(request.target_node) {
+                    return AppFrame::default();
+                }
+            }
+            AccessibleAction::Activate | AccessibleAction::Toggle => {
+                if !self.focus_accessible(request.target_node)
+                    || !self.activate_accessible(request.target_node)
+                {
+                    return AppFrame::default();
+                }
+            }
+            _ => return AppFrame::default(),
+        }
+        self.sync_accessibility_focus();
+        AppFrame {
+            dirty: true,
+            animating: self.busy(),
+            quit: false,
+        }
+    }
+
     fn render(&mut self, canvas: &mut Canvas, theme: &Theme) {
         let size = canvas.size();
         if size.w != self.cur_w || size.h != self.cur_h {
@@ -528,6 +660,25 @@ impl AppState for PdfApp {
             Screen::Viewer => self.render_viewer(canvas, theme),
             Screen::Overview => self.render_overview(canvas, theme),
             Screen::Error => self.render_error(canvas, theme),
+        }
+        self.sync_accessibility_focus();
+        if self.keyboard_focus_visible {
+            if let Some(bounds) = self.focus_bounds() {
+                if !bounds.is_empty() {
+                    let width = 3;
+                    let color = theme.accent;
+                    canvas.fill_rect(Rect::new(bounds.x, bounds.y, bounds.w, width), color);
+                    canvas.fill_rect(
+                        Rect::new(bounds.x, bounds.bottom() - width, bounds.w, width),
+                        color,
+                    );
+                    canvas.fill_rect(Rect::new(bounds.x, bounds.y, width, bounds.h), color);
+                    canvas.fill_rect(
+                        Rect::new(bounds.right() - width, bounds.y, width, bounds.h),
+                        color,
+                    );
+                }
+            }
         }
     }
 }

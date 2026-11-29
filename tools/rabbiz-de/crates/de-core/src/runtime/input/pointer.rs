@@ -259,7 +259,9 @@ impl De {
         serial: smithay::utils::Serial,
     ) -> bool {
         use crate::state::{DesktopDrag, Foreground};
-        use de_ui::desktop_chrome::{hit_resize_edge, hit_titlebar, TitlebarHit, RESIZE_MARGIN, TITLEBAR_H};
+        use de_ui::desktop_chrome::{
+            hit_resize_edge, hit_titlebar, TitlebarHit, RESIZE_MARGIN, TITLEBAR_H,
+        };
         use de_ui::taskbar::{hit as hit_taskbar, TaskbarHit};
         use smithay::wayland::seat::WaylandFocus;
 
@@ -308,7 +310,8 @@ impl De {
         for w in windows {
             let loc = self.space.element_location(&w).unwrap_or_default();
             let geo = w.geometry();
-            let tb_rect = de_api::Rect::new(loc.x, loc.y - TITLEBAR_H, geo.size.w.max(240), TITLEBAR_H);
+            let tb_rect =
+                de_api::Rect::new(loc.x, loc.y - TITLEBAR_H, geo.size.w.max(240), TITLEBAR_H);
             if let Some(hit) = hit_titlebar(tb_rect, pt) {
                 self.space.raise_element(&w, true);
                 if let Some(surf) = w.wl_surface().map(std::borrow::Cow::into_owned) {
@@ -325,7 +328,8 @@ impl De {
                     }
                     TitlebarHit::Maximize => {
                         if let Some(tl) = w.toplevel() {
-                            let max_h = (out_size.h - TITLEBAR_H - de_ui::taskbar::TASKBAR_H).max(240);
+                            let max_h =
+                                (out_size.h - TITLEBAR_H - de_ui::taskbar::TASKBAR_H).max(240);
                             de_protocols::configure_maximized(tl, (out_size.w, max_h).into());
                             tl.send_configure();
                             self.space.map_element(w, (0, TITLEBAR_H), false);

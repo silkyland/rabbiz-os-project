@@ -4,13 +4,14 @@
 //! keyboard, IME, and animation-tick events, then renders to premultiplied
 //! RGBA8 [`Pixels`] for pixel assertions and golden regression checks.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
 use de_api::{Pixels, Point, Size};
 use de_design::tokens::{self, Theme};
-use de_paint::{decode_png, encode_png, Canvas};
+use de_paint::{Canvas, decode_png, encode_png};
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose;
 
 use crate::app::{AppEvent, AppFrame, AppState};
@@ -49,6 +50,8 @@ pub struct TestHarness<S: AppState> {
     ti: TextInputCtl,
     last_frame: AppFrame,
     quit_requested: bool,
+    minimize_requested: bool,
+    active_touches: BTreeMap<i32, Point>,
 }
 
 impl<S: AppState> TestHarness<S> {
@@ -62,6 +65,8 @@ impl<S: AppState> TestHarness<S> {
             ti: TextInputCtl::headless(),
             last_frame: AppFrame::default(),
             quit_requested: false,
+            minimize_requested: false,
+            active_touches: BTreeMap::new(),
         }
     }
 
@@ -104,6 +109,12 @@ impl<S: AppState> TestHarness<S> {
         &mut self.state
     }
 
+    /// Returns the app's semantic accessibility snapshot when implemented.
+    #[must_use]
+    pub fn accessibility_snapshot(&self) -> Option<crate::accessibility::AccessibilitySnapshot> {
+        self.state.accessibility_snapshot()
+    }
+
     #[must_use]
     pub fn ime_active(&self) -> bool {
         self.ti.is_active()
@@ -119,6 +130,11 @@ impl<S: AppState> TestHarness<S> {
         self.quit_requested
     }
 
+    /// Whether the app requested a window minimize through semantic Back.
+    pub fn minimize_requested(&self) -> bool {
+        self.minimize_requested
+    }
+
     #[must_use]
     pub fn last_frame(&self) -> AppFrame {
         self.last_frame
@@ -126,7 +142,22 @@ impl<S: AppState> TestHarness<S> {
 
     /// Dispatch a single [`AppEvent`] and return the resulting [`AppFrame`].
     pub fn send(&mut self, event: AppEvent) -> AppFrame {
+        match &event {
+            AppEvent::TouchDown { id, pos } => {
+                self.active_touches.insert(*id, *pos);
+            }
+            AppEvent::TouchMove { id, pos } => {
+                if self.active_touches.contains_key(id) {
+                    self.active_touches.insert(*id, *pos);
+                }
+            }
+            AppEvent::TouchUp { id, .. } | AppEvent::TouchCancel { id, .. } => {
+                self.active_touches.remove(id);
+            }
+            _ => {}
+        }
         let frame = self.state.handle_event(event, &self.ti);
+        self.minimize_requested = self.state.take_minimize_request();
         self.last_frame = frame;
         if frame.quit {
             self.quit_requested = true;
@@ -143,6 +174,26 @@ impl<S: AppState> TestHarness<S> {
             animating: up.animating,
             quit: down.quit || up.quit,
         }
+    }
+
+    /// Cancel one active touch using its last tracked position.
+    pub fn cancel_touch(&mut self, id: i32) -> Option<AppFrame> {
+        let pos = *self.active_touches.get(&id)?;
+        Some(self.send(AppEvent::TouchCancel { id, pos }))
+    }
+
+    /// Cancel every active touch in id order, matching a compositor-wide
+    /// sequence cancellation without inventing touch-up events.
+    pub fn cancel_all_touches(&mut self) -> Vec<AppFrame> {
+        let touches: Vec<_> = self
+            .active_touches
+            .iter()
+            .map(|(&id, &pos)| (id, pos))
+            .collect();
+        touches
+            .into_iter()
+            .map(|(id, pos)| self.send(AppEvent::TouchCancel { id, pos }))
+            .collect()
     }
 
     /// Send a linear touch drag across `steps` intermediate `TouchMove` events.
@@ -176,6 +227,11 @@ impl<S: AppState> TestHarness<S> {
             keysym,
             utf8: utf8.map(str::to_string),
         })
+    }
+
+    /// Dispatch one semantic system Back action.
+    pub fn back(&mut self) -> AppFrame {
+        self.send(AppEvent::Back)
     }
 
     /// Dispatch an IME commit string (`AppEvent::TextCommit`).
@@ -248,10 +304,7 @@ fn composite_straight(px: &Pixels) -> Vec<u8> {
     out
 }
 
-fn compare_pixels_to_golden(
-    actual: &Pixels,
-    golden_path: &Path,
-) -> Result<GoldenCompare, String> {
+fn compare_pixels_to_golden(actual: &Pixels, golden_path: &Path) -> Result<GoldenCompare, String> {
     let bytes =
         std::fs::read(golden_path).map_err(|e| format!("read {}: {e}", golden_path.display()))?;
     let golden = decode_png(&bytes).map_err(|e| format!("decode golden: {e}"))?;
@@ -298,6 +351,9 @@ mod tests {
     struct DummyApp {
         buf: TextBuffer,
         taps: usize,
+        cancelled: usize,
+        pressed: bool,
+        minimize_pending: bool,
         swiped: bool,
         anim_left: usize,
         box_color: [u8; 4],
@@ -308,6 +364,9 @@ mod tests {
             Self {
                 buf: TextBuffer::new(),
                 taps: 0,
+                cancelled: 0,
+                pressed: false,
+                minimize_pending: false,
                 swiped: false,
                 anim_left: 0,
                 box_color: [0xA6, 0x5A, 0x2E, 0xFF],
@@ -332,7 +391,7 @@ mod tests {
                     } else {
                         ti.deactivate();
                     }
-                    self.taps += 1;
+                    self.pressed = true;
                     AppFrame {
                         dirty: true,
                         animating: false,
@@ -340,7 +399,28 @@ mod tests {
                     }
                 }
                 AppEvent::TouchMove { .. } => {
+                    self.pressed = false;
                     self.swiped = true;
+                    AppFrame {
+                        dirty: true,
+                        animating: false,
+                        quit: false,
+                    }
+                }
+                AppEvent::TouchUp { .. } => {
+                    if self.pressed {
+                        self.taps += 1;
+                    }
+                    self.pressed = false;
+                    AppFrame {
+                        dirty: true,
+                        animating: false,
+                        quit: false,
+                    }
+                }
+                AppEvent::TouchCancel { .. } => {
+                    self.cancelled += 1;
+                    self.pressed = false;
                     AppFrame {
                         dirty: true,
                         animating: false,
@@ -371,6 +451,10 @@ mod tests {
                     animating: false,
                     quit: true,
                 },
+                AppEvent::Back => {
+                    self.minimize_pending = true;
+                    AppFrame::default()
+                }
                 AppEvent::Tick(_) => {
                     self.anim_left = self.anim_left.saturating_sub(1);
                     AppFrame {
@@ -386,12 +470,19 @@ mod tests {
         fn render(&mut self, canvas: &mut Canvas, _theme: &Theme) {
             canvas.fill_rect(Rect::new(10, 10, 120, 120), self.box_color);
         }
+
+        fn take_minimize_request(&mut self) -> bool {
+            std::mem::take(&mut self.minimize_pending)
+        }
     }
 
     fn temp_png_path(label: &str) -> PathBuf {
         let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir()
-            .join(format!("rabbiz-harness-{label}-{}-{seq}", std::process::id()))
+            .join(format!(
+                "rabbiz-harness-{label}-{}-{seq}",
+                std::process::id()
+            ))
             .join("frame.png")
     }
 
@@ -428,6 +519,54 @@ mod tests {
     }
 
     #[test]
+    fn semantic_back_requests_minimize_without_quitting() {
+        let mut h = TestHarness::new(DummyApp::new()).with_size(Size::new(240, 320));
+
+        let frame = h.back();
+
+        assert!(!frame.quit);
+        assert!(!h.quit_requested());
+        assert!(h.minimize_requested());
+
+        h.send(AppEvent::Tick(Duration::ZERO));
+        assert!(!h.minimize_requested());
+    }
+
+    #[test]
+    fn harness_cancellation_does_not_synthesize_a_tap() {
+        let mut h = TestHarness::new(DummyApp::new()).with_size(Size::new(240, 320));
+        let pos = Point::new(80, 120);
+
+        h.send(AppEvent::TouchDown { id: 3, pos });
+        assert!(h.cancel_touch(3).is_some());
+
+        assert_eq!(h.state().cancelled, 1);
+        assert_eq!(h.state().taps, 0);
+        assert!(!h.state().pressed);
+        assert!(h.active_touches.is_empty());
+    }
+
+    #[test]
+    fn harness_cancels_every_active_touch_without_up_events() {
+        let mut h = TestHarness::new(DummyApp::new()).with_size(Size::new(240, 320));
+        h.send(AppEvent::TouchDown {
+            id: 7,
+            pos: Point::new(40, 80),
+        });
+        h.send(AppEvent::TouchDown {
+            id: 2,
+            pos: Point::new(140, 180),
+        });
+
+        let frames = h.cancel_all_touches();
+
+        assert_eq!(frames.len(), 2);
+        assert_eq!(h.state().cancelled, 2);
+        assert_eq!(h.state().taps, 0);
+        assert!(h.active_touches.is_empty());
+    }
+
+    #[test]
     fn harness_save_png_and_golden_compare_detect_match_and_diff() {
         let path = temp_png_path("golden");
         let mut h = TestHarness::new(DummyApp::new())
@@ -441,7 +580,10 @@ mod tests {
 
         h.state_mut().box_color = [0x3F, 0x9E, 0x8A, 0xFF];
         let changed = h.compare_golden(&path).expect("compare changed golden");
-        assert!(!changed.pass, "expected FAIL after color change, got {changed}");
+        assert!(
+            !changed.pass,
+            "expected FAIL after color change, got {changed}"
+        );
 
         if let Some(dir) = path.parent() {
             let _ = std::fs::remove_dir_all(dir);

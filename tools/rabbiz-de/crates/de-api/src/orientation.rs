@@ -348,8 +348,14 @@ mod tests {
     fn logical_size_swaps_in_landscape() {
         assert_eq!(Orientation::Portrait.logical_size(NATIVE), NATIVE);
         assert_eq!(Orientation::PortraitFlipped.logical_size(NATIVE), NATIVE);
-        assert_eq!(Orientation::LandscapeCcw.logical_size(NATIVE), Size::new(1600, 720));
-        assert_eq!(Orientation::LandscapeCw.logical_size(NATIVE), Size::new(1600, 720));
+        assert_eq!(
+            Orientation::LandscapeCcw.logical_size(NATIVE),
+            Size::new(1600, 720)
+        );
+        assert_eq!(
+            Orientation::LandscapeCw.logical_size(NATIVE),
+            Size::new(1600, 720)
+        );
     }
 
     #[test]
@@ -374,15 +380,27 @@ mod tests {
     #[test]
     fn classify_each_rest_pose() {
         for o in Orientation::ALL {
-            assert_eq!(OrientationDetector::classify(AccelSample::at_rest(o)), Some(o));
+            assert_eq!(
+                OrientationDetector::classify(AccelSample::at_rest(o)),
+                Some(o)
+            );
         }
     }
 
     #[test]
     fn flat_and_shaken_are_ignored() {
-        assert_eq!(OrientationDetector::classify(AccelSample::new(0.0, 0.0, 9.8)), None);
-        assert_eq!(OrientationDetector::classify(AccelSample::new(30.0, 0.0, 0.0)), None);
-        assert_eq!(OrientationDetector::classify(AccelSample::new(0.0, 0.5, 0.2)), None);
+        assert_eq!(
+            OrientationDetector::classify(AccelSample::new(0.0, 0.0, 9.8)),
+            None
+        );
+        assert_eq!(
+            OrientationDetector::classify(AccelSample::new(30.0, 0.0, 0.0)),
+            None
+        );
+        assert_eq!(
+            OrientationDetector::classify(AccelSample::new(0.0, 0.5, 0.2)),
+            None
+        );
     }
 
     #[test]
@@ -396,7 +414,10 @@ mod tests {
     #[test]
     fn detector_needs_dwell_after_first_reading() {
         let mut d = OrientationDetector::new();
-        assert_eq!(d.update(AccelSample::at_rest(Orientation::Portrait), 0), None);
+        assert_eq!(
+            d.update(AccelSample::at_rest(Orientation::Portrait), 0),
+            None
+        );
         assert_eq!(
             d.update(AccelSample::at_rest(Orientation::Portrait), 10),
             Some(Orientation::Portrait)
@@ -430,18 +451,85 @@ mod tests {
             locked: Portrait,
         };
         let r = |p, q, s, c| resolve(p, q, s, c);
-        assert_eq!(r(auto, OrientationRequest::Unspecified, Some(LandscapeCw), Portrait), LandscapeCw);
-        assert_eq!(r(lock, OrientationRequest::Unspecified, Some(LandscapeCw), Portrait), Portrait);
+        assert_eq!(
+            r(
+                auto,
+                OrientationRequest::Unspecified,
+                Some(LandscapeCw),
+                Portrait
+            ),
+            LandscapeCw
+        );
+        assert_eq!(
+            r(
+                lock,
+                OrientationRequest::Unspecified,
+                Some(LandscapeCw),
+                Portrait
+            ),
+            Portrait
+        );
         // Sensor-style requests ignore the user lock.
-        assert_eq!(r(lock, OrientationRequest::Sensor, Some(LandscapeCw), Portrait), LandscapeCw);
-        assert_eq!(r(lock, OrientationRequest::SensorLandscape, Some(LandscapeCw), Portrait), LandscapeCw);
+        assert_eq!(
+            r(
+                lock,
+                OrientationRequest::Sensor,
+                Some(LandscapeCw),
+                Portrait
+            ),
+            LandscapeCw
+        );
+        assert_eq!(
+            r(
+                lock,
+                OrientationRequest::SensorLandscape,
+                Some(LandscapeCw),
+                Portrait
+            ),
+            LandscapeCw
+        );
         // Landscape request with the device held portrait picks a landscape side.
-        assert_eq!(r(auto, OrientationRequest::Landscape, Some(Portrait), Portrait), LandscapeCcw);
-        assert_eq!(r(auto, OrientationRequest::Landscape, Some(Portrait), LandscapeCw), LandscapeCw);
-        assert_eq!(r(auto, OrientationRequest::Portrait, Some(LandscapeCcw), LandscapeCcw), Portrait);
-        assert_eq!(r(auto, OrientationRequest::Locked, Some(Portrait), LandscapeCcw), LandscapeCcw);
+        assert_eq!(
+            r(
+                auto,
+                OrientationRequest::Landscape,
+                Some(Portrait),
+                Portrait
+            ),
+            LandscapeCcw
+        );
+        assert_eq!(
+            r(
+                auto,
+                OrientationRequest::Landscape,
+                Some(Portrait),
+                LandscapeCw
+            ),
+            LandscapeCw
+        );
+        assert_eq!(
+            r(
+                auto,
+                OrientationRequest::Portrait,
+                Some(LandscapeCcw),
+                LandscapeCcw
+            ),
+            Portrait
+        );
+        assert_eq!(
+            r(
+                auto,
+                OrientationRequest::Locked,
+                Some(Portrait),
+                LandscapeCcw
+            ),
+            LandscapeCcw
+        );
         // No sensor opinion: stay put.
-        assert_eq!(r(auto, OrientationRequest::Unspecified, None, LandscapeCcw), LandscapeCcw);
+        assert_eq!(
+            r(auto, OrientationRequest::Unspecified, None, LandscapeCcw),
+            LandscapeCcw
+        );
     }
 
     #[test]
@@ -449,7 +537,10 @@ mod tests {
         for o in Orientation::ALL {
             assert_eq!(Orientation::parse(o.name()), Some(o));
         }
-        assert_eq!(OrientationRequest::parse("sensor-landscape"), Some(OrientationRequest::SensorLandscape));
+        assert_eq!(
+            OrientationRequest::parse("sensor-landscape"),
+            Some(OrientationRequest::SensorLandscape)
+        );
         assert_eq!(OrientationRequest::parse("nope"), None);
     }
 }

@@ -85,6 +85,150 @@ impl De {
                         return FilterResult::Intercept(());
                     }
                 }
+                if state == KeyState::Pressed
+                    && de.panels.shown()
+                    && de.panels.kind() == crate::shell_ui::panel_ui::PanelKind::Quick
+                    && !de.locked()
+                    && raw.is_some_and(|sym| matches!(sym, Keysym::Tab | Keysym::ISO_Left_Tab))
+                {
+                    let reverse = mods.shift || raw == Some(Keysym::ISO_Left_Tab);
+                    let controls = crate::runtime::accessibility::quick_tile_focus_order(
+                        de.quick_model().tiles.len(),
+                    );
+                    if !controls.is_empty() {
+                        let next = match controls.iter().position(|id| Some(*id) == de.quick_focus)
+                        {
+                            Some(index) if reverse => (index + controls.len() - 1) % controls.len(),
+                            Some(index) => (index + 1) % controls.len(),
+                            None if reverse => controls.len() - 1,
+                            None => 0,
+                        };
+                        de.quick_focus = Some(controls[next]);
+                        de.quick_content_touch();
+                    }
+                    return FilterResult::Intercept(());
+                }
+                if state == KeyState::Pressed
+                    && de.panels.shown()
+                    && de.panels.kind() == crate::shell_ui::panel_ui::PanelKind::Quick
+                    && !de.locked()
+                    && matches!(raw, Some(Keysym::Return | Keysym::KP_Enter | Keysym::space))
+                {
+                    if let Some(target) = de.quick_focus {
+                        de.quick_settings_accessibility_action(target, accesskit::Action::Click);
+                        de.quick_focus = None;
+                        de.quick_content_touch();
+                        return FilterResult::Intercept(());
+                    }
+                }
+                if state == KeyState::Pressed
+                    && de.foreground == crate::state::Foreground::Shell
+                    && de.nav.current == de_ui::nav::Screen::Drawer
+                    && !de.locked()
+                    && raw.is_some_and(|sym| matches!(sym, Keysym::Tab | Keysym::ISO_Left_Tab))
+                {
+                    let reverse = mods.shift || raw == Some(Keysym::ISO_Left_Tab);
+                    let ids = de.visible_ids();
+                    let query = de.navigation.search_query.to_lowercase();
+                    let count = ids
+                        .iter()
+                        .filter(|id| {
+                            de.catalog.find(id).is_some_and(|entry| {
+                                query.trim().is_empty()
+                                    || entry.name.to_lowercase().contains(query.trim())
+                                    || id.to_lowercase().contains(query.trim())
+                            })
+                        })
+                        .count();
+                    let controls = crate::runtime::accessibility::drawer_focus_order(count);
+                    let next = match controls.iter().position(|id| Some(*id) == de.drawer_focus) {
+                        Some(index) if reverse => (index + controls.len() - 1) % controls.len(),
+                        Some(index) => (index + 1) % controls.len(),
+                        None if reverse => controls.len() - 1,
+                        None => 0,
+                    };
+                    de.drawer_focus = Some(controls[next]);
+                    if controls[next] >= crate::runtime::accessibility::DRAWER_APP_BASE {
+                        let index = (controls[next]
+                            - crate::runtime::accessibility::DRAWER_APP_BASE)
+                            as usize;
+                        de.navigation.drawer_scroll = de_ui::drawer::focus_scroll_offset(
+                            de_api::Size::new(de.output.width as i32, de.output.height as i32),
+                            if query.trim().is_empty() {
+                                crate::runtime::accessibility::drawer_recent_count(de)
+                            } else {
+                                0
+                            },
+                            count,
+                            index,
+                            de.navigation.drawer_scroll,
+                        );
+                    }
+                    de.shell_dirty = true;
+                    de.needs_present = true;
+                    return FilterResult::Intercept(());
+                }
+                if state == KeyState::Pressed
+                    && de.foreground == crate::state::Foreground::Shell
+                    && de.nav.current == de_ui::nav::Screen::Drawer
+                    && !de.locked()
+                    && matches!(raw, Some(Keysym::Return | Keysym::KP_Enter | Keysym::space))
+                {
+                    if let Some(target) = de.drawer_focus {
+                        de.drawer_accessibility_action(target, accesskit::Action::Click, None);
+                        return FilterResult::Intercept(());
+                    }
+                }
+                if state == KeyState::Pressed
+                    && de.foreground == crate::state::Foreground::Shell
+                    && de.nav.current == de_ui::nav::Screen::Home
+                    && !de.locked()
+                    && raw.is_some_and(|sym| matches!(sym, Keysym::Tab | Keysym::ISO_Left_Tab))
+                {
+                    let reverse = mods.shift || raw == Some(Keysym::ISO_Left_Tab);
+                    let prefs = de.app_prefs.prefs().clone();
+                    let ordered = de.catalog.home_order(&prefs);
+                    let dock = de.catalog.dock(&prefs);
+                    let page_start = de.home_page * de_ui::home::PAGE_SIZE;
+                    let page_len = ordered
+                        .len()
+                        .saturating_sub(page_start)
+                        .min(de_ui::home::PAGE_SIZE);
+                    let controls =
+                        crate::runtime::accessibility::home_focus_order(page_len, dock.len());
+                    if !controls.is_empty() {
+                        let next = match controls.iter().position(|hit| Some(*hit) == de.home_focus)
+                        {
+                            Some(index) if reverse => (index + controls.len() - 1) % controls.len(),
+                            Some(index) => (index + 1) % controls.len(),
+                            None if reverse => controls.len() - 1,
+                            None => 0,
+                        };
+                        de.home_focus = Some(controls[next]);
+                        de.shell_dirty = true;
+                        de.needs_present = true;
+                    }
+                    return FilterResult::Intercept(());
+                }
+                if state == KeyState::Pressed
+                    && de.foreground == crate::state::Foreground::Shell
+                    && de.nav.current == de_ui::nav::Screen::Home
+                    && !de.locked()
+                    && matches!(raw, Some(Keysym::Return | Keysym::KP_Enter | Keysym::space))
+                {
+                    if let Some(hit) = de.home_focus {
+                        let dock_len = de.catalog.dock(de.app_prefs.prefs()).len();
+                        let size =
+                            de_api::Size::new(de.output.width as i32, de.output.height as i32);
+                        if let Some(rect) = de_ui::home::focus_rect(size, hit, dock_len) {
+                            de.on_shell_tap(de_api::Point::new(
+                                rect.x + rect.w / 2,
+                                rect.y + rect.h / 2,
+                            ));
+                            return FilterResult::Intercept(());
+                        }
+                    }
+                }
                 if de.foreground == crate::state::Foreground::Shell
                     && matches!(
                         de.nav.current,

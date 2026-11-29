@@ -22,6 +22,31 @@ pub fn event_loop(mut run: Run, display: Display<De>, print_stats: bool) -> Resu
     let mut event_loop: EventLoop<Run> =
         EventLoop::try_new().map_err(|e| format!("event loop: {e}"))?;
     let handle = event_loop.handle();
+    if let Ok(mut tree) = run.accessibility_tree.lock() {
+        *tree = Some(crate::runtime::accessibility::shell_tree(&run.de));
+    }
+    let (accessibility_tx, accessibility_rx) = smithay::reexports::calloop::channel::channel::<
+        crate::runtime::accessibility::ShellActionRequest,
+    >();
+    run.accessibility = Some(accesskit_unix::Adapter::new(
+        crate::runtime::accessibility::InitialShellTree(Arc::clone(&run.accessibility_tree)),
+        crate::runtime::accessibility::ShellActionHandler(accessibility_tx),
+        crate::runtime::accessibility::ShellDeactivation,
+    ));
+    run.sync_accessibility();
+    handle
+        .insert_source(accessibility_rx, |event, (), run: &mut Run| {
+            if let smithay::reexports::calloop::channel::Event::Msg(request) = event {
+                run.de
+                    .home_accessibility_action(request.target, request.action);
+                run.de
+                    .drawer_accessibility_action(request.target, request.action, request.data);
+                run.de
+                    .quick_settings_accessibility_action(request.target, request.action);
+                run.pump();
+            }
+        })
+        .map_err(|e| format!("accessibility source: {e}"))?;
     crate::protocols::xwayland::init(&display.handle(), &handle);
 
     let (auth_tx, auth_rx) =

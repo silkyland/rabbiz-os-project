@@ -284,7 +284,9 @@ mod tests {
             let l = o.logical_size(native);
             let area = smithay::utils::Size::<f64, Logical>::from((f64::from(l.w), f64::from(l.h)));
             for (x, y) in [(0.0, 0.0), (10.0, 30.0), (f64::from(l.w) - 1.0, 5.0)] {
-                let t = transform_for(o).invert().transform_point_in(Point::<f64, Logical>::from((x, y)), &area);
+                let t = transform_for(o)
+                    .invert()
+                    .transform_point_in(Point::<f64, Logical>::from((x, y)), &area);
                 let (nx, ny) = o.logical_to_native(x, y, native);
                 assert!(
                     (t.x - nx).abs() < 1e-6 && (t.y - ny).abs() < 1e-6,

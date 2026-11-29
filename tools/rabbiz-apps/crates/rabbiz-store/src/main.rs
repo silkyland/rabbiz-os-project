@@ -15,8 +15,9 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use de_api::{Point, Rect, Size};
 use rabbiz_app_kit::mcp::Tool;
 use rabbiz_app_kit::{
-    icons, text, tokens, ui, widgets, AppEvent, AppFrame, AppState, Canvas, ScrollView,
-    TextBuffer, TextInputCtl, Theme,
+    icons, text, tokens, ui, widgets, AccessibilitySnapshot, AccessibleAction,
+    AccessibleActionRequest, AccessibleNode, AccessibleRole, AccessibleState, AppEvent, AppFrame,
+    AppState, Canvas, FocusOrder, ScrollView, TextBuffer, TextInputCtl, Theme,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,12 +46,7 @@ pub enum StoreTab {
 }
 
 impl StoreTab {
-    pub const ALL: [Self; 4] = [
-        Self::Updates,
-        Self::Recommended,
-        Self::Flatpak,
-        Self::Paru,
-    ];
+    pub const ALL: [Self; 4] = [Self::Updates, Self::Recommended, Self::Flatpak, Self::Paru];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -412,6 +408,10 @@ pub struct StoreApp {
     busy_job: Option<String>,
     job_tx: Sender<backend::JobEvent>,
     job_rx: Receiver<backend::JobEvent>,
+    /// Semantic Back reached the store root; consumed once by the runtime.
+    minimize_pending: bool,
+    focus_order: FocusOrder,
+    keyboard_focus_visible: bool,
 }
 
 impl Default for StoreApp {
@@ -442,7 +442,8 @@ impl StoreApp {
                     show_log: false,
                     log_lines: VecDeque::from([
                         "RabbizOS Store & Updater ready.".to_string(),
-                        "Tap the terminal icon to inspect live paru / flatpak / package output.".to_string(),
+                        "Tap the terminal icon to inspect live paru / flatpak / package output."
+                            .to_string(),
                     ]),
                     items: saved.items,
                     scroll_y: 0,
@@ -460,6 +461,9 @@ impl StoreApp {
                     busy_job: None,
                     job_tx,
                     job_rx,
+                    minimize_pending: false,
+                    focus_order: FocusOrder::default(),
+                    keyboard_focus_visible: false,
                 };
             }
         }
@@ -475,7 +479,8 @@ impl StoreApp {
             show_log: false,
             log_lines: VecDeque::from([
                 "RabbizOS Store & Updater ready.".to_string(),
-                "Tap the terminal icon to inspect live paru / flatpak / package output.".to_string(),
+                "Tap the terminal icon to inspect live paru / flatpak / package output."
+                    .to_string(),
             ]),
             items: default_catalog_items(),
             scroll_y: 0,
@@ -493,6 +498,9 @@ impl StoreApp {
             busy_job: None,
             job_tx,
             job_rx,
+            minimize_pending: false,
+            focus_order: FocusOrder::default(),
+            keyboard_focus_visible: false,
         };
         s.sync_installed_flags();
         s.save_state();
@@ -600,9 +608,7 @@ impl StoreApp {
                     self.busy_job = None;
                     self.busy_item = None;
                     if res.ok {
-                        if let (Some(id), Some(want_install)) =
-                            (&res.item_id, res.install_intent)
-                        {
+                        if let (Some(id), Some(want_install)) = (&res.item_id, res.install_intent) {
                             if let Some(item) = self.items.iter_mut().find(|i| i.id == *id) {
                                 item.installed = want_install;
                                 if want_install && item.update_available {
@@ -630,17 +636,17 @@ impl StoreApp {
                             .find(|l| !l.trim().is_empty())
                             .map(str::trim)
                             .unwrap_or("");
-                        self.status_banner =
-                            if !summary_line.is_empty() && summary_line.len() <= 52 {
-                                format!("{}: {summary_line}", res.label)
+                        self.status_banner = if !summary_line.is_empty() && summary_line.len() <= 52
+                        {
+                            format!("{}: {summary_line}", res.label)
+                        } else {
+                            let n = backend::count_lines(&res.stdout);
+                            if n > 0 {
+                                format!("{} done ({n} lines)", res.label)
                             } else {
-                                let n = backend::count_lines(&res.stdout);
-                                if n > 0 {
-                                    format!("{} done ({n} lines)", res.label)
-                                } else {
-                                    format!("{} completed cleanly", res.label)
-                                }
-                            };
+                                format!("{} completed cleanly", res.label)
+                            }
+                        };
                     } else {
                         let err = res
                             .stderr
@@ -811,7 +817,14 @@ impl StoreApp {
                         ),
                         backend::CommandStep::new(
                             "flatpak",
-                            ["install", "-y", "--noninteractive", "flathub", "--", &item.id],
+                            [
+                                "install",
+                                "-y",
+                                "--noninteractive",
+                                "flathub",
+                                "--",
+                                &item.id,
+                            ],
                         ),
                     ]
                 } else {
@@ -850,7 +863,14 @@ impl StoreApp {
                     ),
                     backend::CommandStep::new(
                         "flatpak",
-                        ["install", "-y", "--noninteractive", "flathub", "--", &item.id],
+                        [
+                            "install",
+                            "-y",
+                            "--noninteractive",
+                            "flathub",
+                            "--",
+                            &item.id,
+                        ],
                     ),
                 ];
                 self.busy_job = Some(item.name.clone());
@@ -873,7 +893,10 @@ impl StoreApp {
         }
 
         // 3. Real Paru (Arch Linux ARM) or APT (Debian ARM64 container) backend
-        if matches!(item.source, PackageSource::Paru | PackageSource::Recommended) {
+        if matches!(
+            item.source,
+            PackageSource::Paru | PackageSource::Recommended
+        ) {
             if backend::available("paru") {
                 let pkg = backend::map_arch_pkg(&item.id);
                 if !backend::is_valid_pkg_id(pkg) {
@@ -933,7 +956,11 @@ impl StoreApp {
                     );
                     self.status_banner = format!(
                         "{} {deb_pkg}…",
-                        if want_install { "Installing" } else { "Removing" }
+                        if want_install {
+                            "Installing"
+                        } else {
+                            "Removing"
+                        }
                     );
                     backend::spawn_command_job(
                         Some(item.id),
@@ -1024,7 +1051,12 @@ impl StoreApp {
 
     /// Clip band the scrollable list is allowed to occupy.
     fn viewport_rect(&self) -> Rect {
-        Rect::new(0, self.list_top(), self.size.w, self.size.h - self.list_top())
+        Rect::new(
+            0,
+            self.list_top(),
+            self.size.w,
+            self.size.h - self.list_top(),
+        )
     }
 
     // --- Scrollable-list geometry (all shifted by scroll_y) ---
@@ -1112,7 +1144,12 @@ impl StoreApp {
 
     fn detail_action_rect(&self) -> Rect {
         let tile = self.detail_tile_rect();
-        Rect::new(ui::MARGIN, tile.bottom() + 20, self.size.w - ui::MARGIN * 2, 56)
+        Rect::new(
+            ui::MARGIN,
+            tile.bottom() + 20,
+            self.size.w - ui::MARGIN * 2,
+            56,
+        )
     }
 
     fn detail_stats_rect(&self) -> Rect {
@@ -1200,11 +1237,7 @@ impl StoreApp {
         if self.log_action_rect().contains(pos) {
             return Hit::ToggleLog;
         }
-        match widgets::SearchPill::hit(
-            self.search_bar_rect(),
-            pos,
-            !self.search.is_empty(),
-        ) {
+        match widgets::SearchPill::hit(self.search_bar_rect(), pos, !self.search.is_empty()) {
             Some(widgets::SearchHit::Clear) => return Hit::ClearSearch,
             Some(widgets::SearchHit::Field) => return Hit::SearchBar,
             None => {}
@@ -1333,7 +1366,14 @@ impl StoreApp {
         } else {
             (icons::CHECK_CIRCLE, theme.text3)
         };
-        ui::draw_icon(c, sicon, 20.0, scol, strip.x + 2, strip.y + (STRIP_H - 20) / 2);
+        ui::draw_icon(
+            c,
+            sicon,
+            20.0,
+            scol,
+            strip.x + 2,
+            strip.y + (STRIP_H - 20) / 2,
+        );
         ui::draw_text(
             c,
             &self.status_banner,
@@ -1631,10 +1671,7 @@ impl StoreApp {
         for (i, (key, value)) in cols.iter().enumerate() {
             let cx = stats.x + cw * i as i32;
             if i > 0 {
-                canvas.fill_rect(
-                    Rect::new(cx, stats.y + 20, 1, stats.h - 40),
-                    theme.line,
-                );
+                canvas.fill_rect(Rect::new(cx, stats.y + 20, 1, stats.h - 40), theme.line);
             }
             ui::draw_centered(
                 canvas,
@@ -1700,13 +1737,7 @@ impl StoreApp {
         } else {
             "Activity log".to_string()
         };
-        widgets::BottomSheet::render_backdrop_and_sheet(
-            canvas,
-            self.size,
-            sheet,
-            theme,
-            &title,
-        );
+        widgets::BottomSheet::render_backdrop_and_sheet(canvas, self.size, sheet, theme, &title);
         let (clear_r, close_r) = self.log_sheet_buttons();
         widgets::icon_btn(
             canvas,
@@ -1784,6 +1815,504 @@ impl StoreApp {
             pressed_idx,
         );
     }
+
+    fn semantic_snapshot(&self) -> Option<AccessibilitySnapshot> {
+        const ROOT: u64 = 1;
+        const CONTENT: u64 = 2;
+        const LIST: u64 = 3;
+        const DIALOG: u64 = 4;
+        let focused = self.focus_order.focused();
+        let mut nodes = vec![store_node(
+            ROOT,
+            None,
+            AccessibleRole::Window,
+            "Store & Updates",
+            None,
+            Rect::new(0, 0, self.size.w.max(1), self.size.h.max(1)),
+            false,
+            vec![],
+        )];
+        if let Some(idx) = self.confirm_uninstall {
+            let (title, body, layout) = self.uninstall_dialog(idx);
+            nodes.push(store_node(
+                DIALOG,
+                Some(ROOT),
+                AccessibleRole::Dialog,
+                title,
+                Some(body.join(". ")),
+                layout.card,
+                false,
+                vec![],
+            ));
+            for (i, (label, rect)) in ["Cancel", "Uninstall"]
+                .into_iter()
+                .zip(layout.actions)
+                .enumerate()
+            {
+                let id = store_hit_id(Hit::DialogAction(i));
+                nodes.push(store_node(
+                    id,
+                    Some(DIALOG),
+                    AccessibleRole::Button,
+                    label,
+                    None,
+                    rect,
+                    focused == Some(id),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+            }
+        } else if self.show_log {
+            let sheet = self.log_sheet_rect();
+            nodes.push(store_node(
+                CONTENT,
+                Some(ROOT),
+                AccessibleRole::Dialog,
+                "Activity log",
+                Some(format!("{} log entries", self.log_lines.len())),
+                sheet,
+                false,
+                vec![],
+            ));
+            for (hit, label, rect) in [
+                (
+                    Hit::ClearLog,
+                    "Clear activity log",
+                    self.log_sheet_buttons().0,
+                ),
+                (
+                    Hit::CloseLog,
+                    "Close activity log",
+                    self.log_sheet_buttons().1,
+                ),
+            ] {
+                let id = store_hit_id(hit);
+                nodes.push(store_node(
+                    id,
+                    Some(CONTENT),
+                    AccessibleRole::Button,
+                    label,
+                    None,
+                    rect,
+                    focused == Some(id),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+            }
+            for (index, line) in self.log_lines.iter().enumerate() {
+                nodes.push(store_node(
+                    0x5000_0000_0000_0000 | index as u64,
+                    Some(CONTENT),
+                    AccessibleRole::StaticText,
+                    format!("Log entry {}", index + 1),
+                    Some(line.clone()),
+                    Rect::ZERO,
+                    false,
+                    vec![],
+                ));
+            }
+        } else if let Some(idx) = self.detail {
+            let Some(item) = self.items.get(idx) else {
+                return None;
+            };
+            nodes.push(store_node(
+                CONTENT,
+                Some(ROOT),
+                AccessibleRole::Group,
+                "Package details",
+                None,
+                Rect::new(0, 0, self.size.w, self.size.h),
+                false,
+                vec![],
+            ));
+            nodes.push(store_node(
+                STORE_DETAIL_LABEL,
+                Some(CONTENT),
+                AccessibleRole::StaticText,
+                item.name.clone(),
+                Some(format!(
+                    "{} · {} · {}",
+                    item.source.badge(),
+                    item.version,
+                    item.summary
+                )),
+                self.detail_tile_rect(),
+                false,
+                vec![],
+            ));
+            let back_id = store_hit_id(Hit::DetailBack);
+            nodes.push(store_node(
+                back_id,
+                Some(CONTENT),
+                AccessibleRole::Button,
+                "Back to store",
+                None,
+                self.top_bar_rect(),
+                focused == Some(back_id),
+                vec![AccessibleAction::Focus, AccessibleAction::Activate],
+            ));
+            let action = self.detail_action_rect();
+            if self.detail_action_enabled(idx) {
+                let id = store_hit_id(Hit::DetailAction(idx));
+                let label = if item.installed && !item.update_available {
+                    "Uninstall"
+                } else if item.update_available {
+                    "Update"
+                } else {
+                    "Install"
+                };
+                nodes.push(store_node(
+                    id,
+                    Some(CONTENT),
+                    AccessibleRole::Button,
+                    label,
+                    None,
+                    action,
+                    focused == Some(id),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+            }
+        } else {
+            nodes.push(store_node(
+                CONTENT,
+                Some(ROOT),
+                AccessibleRole::Group,
+                "Store catalog",
+                None,
+                Rect::new(0, 0, self.size.w, self.size.h),
+                false,
+                vec![],
+            ));
+            nodes.push(store_node(
+                LIST,
+                Some(CONTENT),
+                AccessibleRole::List,
+                format!("{} packages", self.visible_indices().len()),
+                None,
+                self.viewport_rect(),
+                false,
+                vec![],
+            ));
+            let search_id = store_hit_id(Hit::SearchBar);
+            nodes.push(store_node(
+                search_id,
+                Some(CONTENT),
+                AccessibleRole::TextField,
+                "Search apps",
+                Some(self.search.as_str().to_string()),
+                self.search_bar_rect(),
+                focused == Some(search_id),
+                vec![AccessibleAction::Focus, AccessibleAction::SetValue],
+            ));
+            for (tab, rect) in self.tab_rects() {
+                let id = store_hit_id(Hit::Tab(tab));
+                let mut node = store_node(
+                    id,
+                    Some(CONTENT),
+                    AccessibleRole::Tab,
+                    tab.label(),
+                    None,
+                    rect,
+                    focused == Some(id),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                );
+                node.state.selected = self.tab == tab;
+                nodes.push(node);
+            }
+            for (hit, label, rect) in [
+                (Hit::ToggleLog, "Open activity log", self.log_action_rect()),
+                (
+                    Hit::CheckUpdatesBtn,
+                    "Check for updates",
+                    self.hero_button_rects().0,
+                ),
+                (
+                    Hit::ApplyAllUpdatesBtn,
+                    "Apply all updates",
+                    self.hero_button_rects().1,
+                ),
+            ] {
+                if matches!(hit, Hit::CheckUpdatesBtn | Hit::ApplyAllUpdatesBtn)
+                    && self.tab != StoreTab::Updates
+                {
+                    continue;
+                }
+                if hit == Hit::ApplyAllUpdatesBtn && self.pending_updates_count() == 0 {
+                    continue;
+                }
+                let id = store_hit_id(hit);
+                nodes.push(store_node(
+                    id,
+                    Some(CONTENT),
+                    AccessibleRole::Button,
+                    label,
+                    None,
+                    rect,
+                    focused == Some(id),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+            }
+            nodes.push(store_node(
+                0x6000_0000_0000_0000,
+                Some(CONTENT),
+                AccessibleRole::StaticText,
+                "Store status",
+                Some(self.status_banner.clone()),
+                self.status_strip_rect(),
+                false,
+                vec![],
+            ));
+            for (idx, row, button) in self.item_card_rects() {
+                let Some(item) = self.items.get(idx) else {
+                    continue;
+                };
+                let item_id = store_item_id(&item.id);
+                nodes.push(store_node(
+                    item_id,
+                    Some(LIST),
+                    AccessibleRole::ListItem,
+                    item.name.clone(),
+                    Some(format!(
+                        "{} · {} · {}",
+                        item.source.badge(),
+                        item.version,
+                        item.summary
+                    )),
+                    row,
+                    focused == Some(item_id),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+                if !button.is_empty() {
+                    let id = store_hit_id(Hit::ItemAction(idx));
+                    let label = if item.update_available {
+                        format!("Update {}", item.name)
+                    } else {
+                        format!("Install {}", item.name)
+                    };
+                    nodes.push(store_node(
+                        id,
+                        Some(LIST),
+                        AccessibleRole::Button,
+                        label,
+                        None,
+                        button,
+                        focused == Some(id),
+                        vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                    ));
+                }
+            }
+        }
+        let tree = AccessibilitySnapshot { root: ROOT, nodes };
+        tree.validate().ok()?;
+        Some(tree)
+    }
+
+    fn sync_accessibility_focus(&mut self) {
+        if let Some(tree) = self.semantic_snapshot() {
+            self.focus_order.set_ids(tree.focusable_ids());
+        }
+    }
+
+    fn focus_accessible(&mut self, id: u64, ti: &TextInputCtl) {
+        let _ = self.focus_order.focus(id);
+        self.keyboard_focus_visible = true;
+        if id == store_hit_id(Hit::SearchBar) {
+            self.search_focused = true;
+            ti.activate(wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose::Normal);
+            ti.set_surrounding(self.search.as_str(), self.search.as_str().len());
+        } else if self.search_focused {
+            self.search_focused = false;
+            ti.deactivate();
+        }
+        self.scroll_accessible_into_view(id);
+    }
+
+    fn move_accessibility_focus(&mut self, reverse: bool, ti: &TextInputCtl) {
+        self.sync_accessibility_focus();
+        if self.keyboard_focus_visible {
+            let _ = self.focus_order.next(reverse);
+        } else if let Some(tree) = self.semantic_snapshot() {
+            let ids = tree.focusable_ids();
+            let id = if reverse {
+                ids.last().copied()
+            } else {
+                ids.first().copied()
+            };
+            if let Some(id) = id {
+                let _ = self.focus_order.focus(id);
+            }
+        }
+        self.keyboard_focus_visible = true;
+        if let Some(id) = self.focus_order.focused() {
+            self.focus_accessible(id, ti);
+        }
+    }
+
+    fn activate_accessible(&mut self, id: u64, ti: &TextInputCtl) -> AppFrame {
+        if let Some((hit, rect)) = self.accessible_hit(id) {
+            if matches!(hit, Hit::SearchBar) {
+                self.focus_accessible(id, ti);
+                return AppFrame {
+                    dirty: true,
+                    ..Default::default()
+                };
+            }
+            let pos = Point::new(rect.x + rect.w / 2, rect.y + rect.h / 2);
+            let _ = hit;
+            self.handle_event(AppEvent::TouchDown { id: 0, pos }, ti);
+            return self.handle_event(AppEvent::TouchUp { id: 0, pos }, ti);
+        }
+        AppFrame::default()
+    }
+
+    fn scroll_accessible_into_view(&mut self, id: u64) {
+        let Some(node) = self
+            .semantic_snapshot()
+            .and_then(|tree| tree.nodes.into_iter().find(|node| node.id == id))
+        else {
+            return;
+        };
+        if node.parent != Some(3) {
+            return;
+        }
+        let vp = self.viewport_rect();
+        if node.bounds.y < vp.y {
+            self.scroll
+                .scroll_to((self.scroll.offset() + (node.bounds.y - vp.y) as f32).max(0.0));
+        } else if node.bounds.bottom() > vp.bottom() {
+            self.scroll
+                .scroll_to(self.scroll.offset() + (node.bounds.bottom() - vp.bottom()) as f32);
+        }
+        self.scroll_y = self.scroll.offset_i32();
+    }
+
+    fn accessible_hit(&self, id: u64) -> Option<(Hit, Rect)> {
+        if id == store_hit_id(Hit::SearchBar) {
+            return Some((Hit::SearchBar, self.search_bar_rect()));
+        }
+        if id == store_hit_id(Hit::ClearSearch) {
+            return Some((
+                Hit::ClearSearch,
+                widgets::SearchPill::clear_rect(self.search_bar_rect()),
+            ));
+        }
+        if id == store_hit_id(Hit::ToggleLog) {
+            return Some((Hit::ToggleLog, self.log_action_rect()));
+        }
+        if id == store_hit_id(Hit::DetailBack) {
+            return Some((Hit::DetailBack, self.top_bar_rect()));
+        }
+        if let Some(idx) = self.confirm_uninstall {
+            let (_, _, layout) = self.uninstall_dialog(idx);
+            for i in 0..layout.actions.len() {
+                let hit = Hit::DialogAction(i);
+                if store_hit_id(hit) == id {
+                    return Some((hit, layout.actions[i]));
+                }
+            }
+        }
+        if self.show_log {
+            let (clear, close) = self.log_sheet_buttons();
+            for (hit, rect) in [(Hit::ClearLog, clear), (Hit::CloseLog, close)] {
+                if store_hit_id(hit) == id {
+                    return Some((hit, rect));
+                }
+            }
+        }
+        for (tab, rect) in self.tab_rects() {
+            let hit = Hit::Tab(tab);
+            if store_hit_id(hit) == id {
+                return Some((hit, rect));
+            }
+        }
+        if let Some(idx) = self.detail {
+            let hit = Hit::DetailAction(idx);
+            if store_hit_id(hit) == id {
+                return Some((hit, self.detail_action_rect()));
+            }
+        }
+        if self.tab == StoreTab::Updates {
+            let (check, apply) = self.hero_button_rects();
+            for (hit, rect) in [
+                (Hit::CheckUpdatesBtn, check),
+                (Hit::ApplyAllUpdatesBtn, apply),
+            ] {
+                if store_hit_id(hit) == id {
+                    return Some((hit, rect));
+                }
+            }
+        }
+        for (idx, row, button) in self.item_card_rects() {
+            if store_hit_id(Hit::ItemOpen(idx)) == id {
+                return Some((Hit::ItemOpen(idx), row));
+            }
+            if store_hit_id(Hit::ItemAction(idx)) == id {
+                return Some((Hit::ItemAction(idx), button));
+            }
+            if self
+                .items
+                .get(idx)
+                .is_some_and(|item| store_item_id(&item.id) == id)
+            {
+                return Some((Hit::ItemOpen(idx), row));
+            }
+        }
+        None
+    }
+
+    fn draw_accessibility_focus(&self, canvas: &mut Canvas, theme: &Theme) {
+        if !self.keyboard_focus_visible {
+            return;
+        }
+        let Some(id) = self.focus_order.focused() else {
+            return;
+        };
+        let Some((_, rect)) = self.accessible_hit(id) else {
+            return;
+        };
+        ui::stroke_rounded(canvas, theme, rect, 14.0, theme.accent, 3);
+    }
+}
+
+const STORE_DETAIL_LABEL: u64 = 5;
+
+fn store_hit_id(hit: Hit) -> u64 {
+    let value = format!("{hit:?}");
+    let hash = value.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    0x1000_0000_0000_0000 | (hash & 0x0fff_ffff_ffff_ffff)
+}
+
+fn store_item_id(id: &str) -> u64 {
+    let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    0x2000_0000_0000_0000 | (hash & 0x0fff_ffff_ffff_ffff)
+}
+
+fn store_node(
+    id: u64,
+    parent: Option<u64>,
+    role: AccessibleRole,
+    name: impl Into<String>,
+    value: Option<String>,
+    bounds: Rect,
+    focused: bool,
+    actions: Vec<AccessibleAction>,
+) -> AccessibleNode {
+    AccessibleNode {
+        id,
+        parent,
+        role,
+        name: name.into(),
+        value,
+        bounds,
+        state: AccessibleState {
+            enabled: true,
+            focused,
+            ..AccessibleState::default()
+        },
+        actions,
+    }
 }
 
 /// Material glyph per package source (audit S4 — icon tile per source).
@@ -1855,7 +2384,54 @@ impl AppState for StoreApp {
 
     fn handle_event(&mut self, event: AppEvent, ti: &TextInputCtl) -> AppFrame {
         let job_changed = self.drain_jobs();
+        if let AppEvent::Key { keysym, .. } = &event {
+            if *keysym == 0xff09 || *keysym == 0xfe20 {
+                self.move_accessibility_focus(*keysym == 0xfe20, ti);
+                return AppFrame {
+                    dirty: true,
+                    ..Default::default()
+                };
+            }
+            if (*keysym == 0xff0d || *keysym == 0x20) && self.keyboard_focus_visible {
+                if let Some(id) = self.focus_order.focused() {
+                    let frame = self.activate_accessible(id, ti);
+                    return AppFrame {
+                        dirty: true,
+                        ..frame
+                    };
+                }
+            }
+        }
         match event {
+            AppEvent::Back => {
+                let consumed = if self.confirm_uninstall.is_some() {
+                    self.confirm_uninstall = None;
+                    true
+                } else if self.show_log {
+                    self.show_log = false;
+                    true
+                } else if self.detail.is_some() {
+                    self.detail = None;
+                    true
+                } else if self.search_focused {
+                    self.search_focused = false;
+                    ti.deactivate();
+                    true
+                } else {
+                    false
+                };
+                if consumed {
+                    return AppFrame {
+                        dirty: true,
+                        ..Default::default()
+                    };
+                }
+                self.minimize_pending = true;
+                return AppFrame {
+                    dirty: job_changed,
+                    ..Default::default()
+                };
+            }
             AppEvent::TouchDown { id, pos } => {
                 self.pressed = self.hit_test(pos);
                 // Scroll drags only start inside the list viewport on the main
@@ -1952,9 +2528,10 @@ impl AppState for StoreApp {
                         }
                         Hit::DetailAction(idx) => {
                             if self.busy_job.is_none() {
-                                let destructive = self.items.get(idx).is_some_and(|i| {
-                                    i.installed && !i.update_available
-                                });
+                                let destructive = self
+                                    .items
+                                    .get(idx)
+                                    .is_some_and(|i| i.installed && !i.update_available);
                                 if destructive {
                                     // MANDATORY: destructive uninstall goes
                                     // through a confirm dialog first.
@@ -1991,13 +2568,23 @@ impl AppState for StoreApp {
                     ..Default::default()
                 }
             }
+            AppEvent::TouchCancel { id, .. } => {
+                if self.scroll_touch == Some(id) {
+                    self.scroll_touch = None;
+                    self.scroll.on_touch_cancel();
+                    self.scroll_y = self.scroll.offset_i32();
+                }
+                self.pressed = Hit::None;
+                return AppFrame {
+                    dirty: true,
+                    animating: self.scroll.is_animating(),
+                    ..Default::default()
+                };
+            }
             AppEvent::Scroll { dy, .. } => {
                 // Wheel/trackpad: positive dy scrolls content down per the kit
                 // contract → the scroll offset decreases.
-                if self.detail.is_none()
-                    && !self.show_log
-                    && self.confirm_uninstall.is_none()
-                {
+                if self.detail.is_none() && !self.show_log && self.confirm_uninstall.is_none() {
                     self.scroll.scroll_by(-dy);
                     self.scroll_y = self.scroll.offset_i32();
                     return AppFrame {
@@ -2093,6 +2680,70 @@ impl AppState for StoreApp {
         }
     }
 
+    fn take_minimize_request(&mut self) -> bool {
+        std::mem::take(&mut self.minimize_pending)
+    }
+
+    fn accessibility_snapshot(&self) -> Option<AccessibilitySnapshot> {
+        self.semantic_snapshot()
+    }
+
+    fn handle_accessibility_action(
+        &mut self,
+        target_node: u64,
+        action: AccessibleAction,
+        ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.handle_accessibility_request(
+            AccessibleActionRequest {
+                target_node,
+                action,
+                value: None,
+            },
+            ti,
+        )
+    }
+
+    fn handle_accessibility_request(
+        &mut self,
+        request: AccessibleActionRequest,
+        ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.sync_accessibility_focus();
+        let Some(tree) = self.semantic_snapshot() else {
+            return AppFrame::default();
+        };
+        let Some(node) = tree
+            .nodes
+            .iter()
+            .find(|node| node.id == request.target_node)
+        else {
+            return AppFrame::default();
+        };
+        if !node.state.enabled || !node.actions.contains(&request.action) {
+            return AppFrame::default();
+        }
+        match request.action {
+            AccessibleAction::Focus => self.focus_accessible(request.target_node, ti),
+            AccessibleAction::Activate => return self.activate_accessible(request.target_node, ti),
+            AccessibleAction::SetValue if request.target_node == store_hit_id(Hit::SearchBar) => {
+                let Some(value) = request.value else {
+                    return AppFrame::default();
+                };
+                self.search = TextBuffer::with_text(&value);
+                self.search_focused = true;
+                self.reset_scroll();
+                ti.activate(wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose::Normal);
+                ti.set_surrounding(self.search.as_str(), self.search.as_str().len());
+            }
+            _ => return AppFrame::default(),
+        }
+        AppFrame {
+            dirty: true,
+            ..Default::default()
+        }
+    }
+
     fn render(&mut self, canvas: &mut Canvas, theme: &Theme) {
         self.drain_jobs();
         self.size = canvas.size();
@@ -2134,6 +2785,7 @@ impl AppState for StoreApp {
         if let Some(idx) = self.confirm_uninstall {
             self.render_uninstall_dialog(canvas, theme, idx);
         }
+        self.draw_accessibility_focus(canvas, theme);
     }
 }
 
@@ -2193,7 +2845,10 @@ fn run_cli(args: &[String]) -> i32 {
                 .into_iter()
                 .map(|i| &app.items[i])
                 .collect();
-            println!("{}", serde_json::to_string_pretty(&items).unwrap_or_default());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&items).unwrap_or_default()
+            );
             0
         }
         "install" => {
@@ -2329,6 +2984,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[test]
+    fn touch_cancel_stops_scroll_drag_and_springs_back_overscroll() {
+        let tmp = std::env::temp_dir().join(format!("rabbiz-store-cancel-{}", std::process::id()));
+        let app = StoreApp::with_state_path(tmp.join("state.json"));
+        let mut h = rabbiz_app_kit::TestHarness::new(app);
+        let _ = h.render();
+        let start = Point::new(360, h.state().list_top() + 240);
+        let pulled = Point::new(start.x, start.y + 90);
+
+        h.send(AppEvent::TouchDown { id: 4, pos: start });
+        h.send(AppEvent::TouchMove { id: 4, pos: pulled });
+        assert!(h.state().scroll_touch.is_some());
+        assert!(h.state().scroll.offset() < 0.0);
+
+        assert!(h.cancel_touch(4).is_some());
+        assert_eq!(h.state().scroll_touch, None);
+        assert_eq!(h.state().pressed, Hit::None);
+        assert!(h.state().scroll.is_animating());
+        for _ in 0..20 {
+            h.tick(std::time::Duration::from_millis(100));
+        }
+        assert!(h.state().scroll.offset().abs() < 0.5);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     /// Evidence screenshots (GLOBAL.md contract): drives the restyled app
     /// through its main states and writes PNGs to /tmp/rabbiz-shots.
     #[test]
@@ -2367,7 +3047,8 @@ mod tests {
         let sb = h.state().search_bar_rect();
         h.tap(center(sb));
         h.type_text("zzz-nothing");
-        h.save_png(&dir.join("store-after-empty-search.png")).unwrap();
+        h.save_png(&dir.join("store-after-empty-search.png"))
+            .unwrap();
         // search clear icon restores the list
         let clr = widgets::SearchPill::clear_rect(h.state().search_bar_rect());
         h.tap(center(clr));
@@ -2394,7 +3075,8 @@ mod tests {
         h.tap(center(act));
         assert!(h.state().confirm_uninstall.is_some());
         assert!(h.state().items[idx].installed); // nothing removed yet
-        h.save_png(&dir.join("store-after-uninstall-confirm.png")).unwrap();
+        h.save_png(&dir.join("store-after-uninstall-confirm.png"))
+            .unwrap();
         // Confirm -> actually removes (dry-run fallback path)
         let (_, _, layout) = h.state().uninstall_dialog(idx);
         h.tap(center(layout.actions[1]));
@@ -2425,5 +3107,110 @@ mod tests {
         assert_ne!(px0.data, px1.data);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod semantic_back_regression_tests {
+    use super::*;
+    use rabbiz_app_kit::{AccessibleActionRequest, TestHarness, TextInputCtl};
+
+    #[test]
+    fn accessibility_exposes_catalog_search_detail_and_uninstall_confirmation() {
+        let state_path =
+            std::env::temp_dir().join(format!("rabbiz-store-a11y-{}.json", std::process::id()));
+        let mut h = TestHarness::new(StoreApp::with_state_path(state_path.clone()));
+        let _ = h.render();
+        let tree = h.accessibility_snapshot().expect("catalog tree");
+        assert!(tree.validate().is_ok());
+        assert!(tree.nodes.iter().any(|node| node.name == "Search apps"));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|node| node.role == AccessibleRole::Tab && node.name == "Featured"));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|node| node.role == AccessibleRole::ListItem));
+
+        let ti = TextInputCtl::headless();
+        h.state_mut().handle_accessibility_request(
+            AccessibleActionRequest {
+                target_node: store_hit_id(Hit::SearchBar),
+                action: AccessibleAction::SetValue,
+                value: Some("audio".into()),
+            },
+            &ti,
+        );
+        assert_eq!(h.state().search.as_str(), "audio");
+
+        h.state_mut().search.clear();
+        h.state_mut().tab = StoreTab::Recommended;
+
+        let idx = h
+            .state()
+            .items
+            .iter()
+            .position(|item| {
+                item.installed && !item.update_available && item.source != PackageSource::LinuxPatch
+            })
+            .expect("installed removable package");
+        let item_id = store_item_id(&h.state().items[idx].id);
+        h.state_mut()
+            .handle_accessibility_action(item_id, AccessibleAction::Activate, &ti);
+        assert_eq!(h.state().detail, Some(idx));
+        let _ = h.render();
+        let detail = h.accessibility_snapshot().expect("package detail tree");
+        assert!(detail.validate().is_ok());
+        assert!(detail.nodes.iter().any(|node| node.name == "Back to store"));
+        assert!(detail.nodes.iter().any(|node| node.name == "Uninstall"));
+
+        h.state_mut().handle_accessibility_action(
+            store_hit_id(Hit::DetailAction(idx)),
+            AccessibleAction::Activate,
+            &ti,
+        );
+        assert_eq!(h.state().confirm_uninstall, Some(idx));
+        let _ = h.render();
+        let dialog = h
+            .accessibility_snapshot()
+            .expect("uninstall confirmation tree");
+        assert!(dialog.validate().is_ok());
+        assert!(dialog
+            .nodes
+            .iter()
+            .any(|node| node.role == AccessibleRole::Dialog));
+        assert!(dialog
+            .nodes
+            .iter()
+            .any(|node| node.name == "Uninstall"
+                && node.actions.contains(&AccessibleAction::Activate)));
+        let _ = std::fs::remove_file(state_path);
+    }
+
+    #[test]
+    fn back_cancels_uninstall_closes_detail_then_minimizes() {
+        let state_path = std::env::temp_dir().join(format!(
+            "rabbiz-store-back-test-{}.json",
+            std::process::id()
+        ));
+        let mut h = TestHarness::new(StoreApp::with_state_path(state_path.clone()));
+        h.state_mut().detail = Some(0);
+        h.state_mut().confirm_uninstall = Some(0);
+
+        h.back();
+        assert!(h.state().confirm_uninstall.is_none());
+        assert!(h.state().detail.is_some());
+        assert!(h.state().busy_job.is_none());
+        assert!(!h.minimize_requested());
+
+        h.back();
+        assert!(h.state().detail.is_none());
+        assert!(!h.minimize_requested());
+
+        h.back();
+        assert!(h.minimize_requested());
+        assert!(!h.quit_requested());
+        let _ = std::fs::remove_file(state_path);
     }
 }

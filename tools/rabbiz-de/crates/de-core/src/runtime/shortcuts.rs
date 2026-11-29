@@ -8,7 +8,7 @@
 //! |--------------------------|-----------------------------------------------|
 //! | `Super` (tap alone)      | Toggle the app drawer (launcher)              |
 //! | `Alt+Tab`                | Switch to the previous app (QuickSwitch twin) |
-//! | `Escape`, `XF86Back`     | Back: app gets Escape/Back key, shell pops    |
+//! | `Escape`, `XF86Back`     | System Back: app gets `KEY_BACK`, shell pops  |
 //! | `Print` (SysRq)          | Screenshot (same path as the power menu)     |
 //! | `Ctrl+Alt+L`             | Lock the screen                               |
 //! | `XF86Sleep`              | Power-key sleep (lock + fade → asleep)        |
@@ -43,7 +43,7 @@ use crate::state::{De, Foreground};
 pub(crate) enum Shortcut {
     /// `Alt+Tab` — toggle to the previous app window.
     CycleWindow,
-    /// `Escape` / `XF86Back` — the Android "back" affordance.
+    /// `Escape` / `XF86Back` — the Android system Back affordance.
     Back,
     /// `Print` — screenshot via the power-menu path.
     Screenshot,
@@ -217,8 +217,9 @@ impl De {
 
     /// `Escape`/`XF86Back`: the keyboard twin of the edge-back gesture.
     /// In an app the app gets first say via [`De::app_back`] (popup
-    /// ungrab → Escape for dialogs → `XF86Back` otherwise); on shell
-    /// screens it pops the nav stack, closes Recents/panels first.
+    /// ungrab → Escape for dialogs → `KEY_BACK` otherwise); the app-kit
+    /// maps `KEY_BACK` to semantic `AppEvent::Back`. On shell screens this
+    /// pops the nav stack and closes Recents/panels first.
     pub(crate) fn keyboard_back(&mut self, time_ms: u64) {
         if self.foreground == Foreground::App {
             self.app_back(time_ms);
@@ -234,11 +235,6 @@ impl De {
         }
         match self.nav.current {
             Screen::Recents => self.show_shell(Screen::Home),
-            Screen::Settings if self.navigation.settings_keyboard => {
-                self.navigation.settings_keyboard = false;
-                self.shell_dirty = true;
-                self.needs_present = true;
-            }
             _ => {
                 self.launch.cancel();
                 self.morph = None;

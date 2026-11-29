@@ -19,6 +19,9 @@ use crate::state::De;
 impl De {
     /// Rasterize the current shell screen into a fresh `Pixels` frame.
     pub fn shell_pixels(&mut self) -> Pixels {
+        if !self.app_prefs.prefs().first_run_complete {
+            self.nav.current = Screen::FirstRun;
+        }
         let size = Size::new(self.output.width as i32, self.output.height as i32);
         let s = self.strings.clone();
         let t = self.theme;
@@ -62,40 +65,6 @@ impl De {
                     self.navigation.drawer_scroll,
                 )
             }
-            Screen::Settings => {
-                let prefs = self.app_prefs.prefs();
-                if self.navigation.settings_keyboard {
-                    let active = de_config::keyboards::resolve_active_keyboard(prefs);
-                    let options =
-                        de_config::keyboards::discover_keyboards(prefs.allow_third_party_keyboards)
-                            .into_iter()
-                            .map(|k| de_ui::settings::keyboard::KeyboardOption {
-                                active: k.id == active.id,
-                                id: k.id,
-                                name: k.name,
-                                third_party: k.third_party,
-                                installed: k.installed,
-                            })
-                            .collect::<Vec<_>>();
-                    de_ui::settings::keyboard::render(
-                        size,
-                        &s,
-                        &t,
-                        &status.clock,
-                        prefs.allow_third_party_keyboards,
-                        &options,
-                    )
-                } else {
-                    let active = de_config::keyboards::resolve_active_keyboard(prefs);
-                    de_ui::settings::index::render_index_with_keyboard(
-                        size,
-                        &s,
-                        &t,
-                        &status.clock,
-                        &active.name,
-                    )
-                }
-            }
             Screen::Search => {
                 let rows = self.search_rows();
                 let blink = (self.started.elapsed().as_millis() / 530) % 2 == 0;
@@ -132,13 +101,94 @@ impl De {
                 let m = self.power_menu_model();
                 de_ui::power::render(size, &s, &t, &m)
             }
+            Screen::FirstRun => de_ui::first_run::render(
+                size,
+                &s,
+                &t,
+                self.default_form_factor,
+                self.first_run_locale,
+                self.first_run_save_error,
+            ),
             Screen::Error => {
                 let app = self.launch_error.clone().unwrap_or_else(|| "app".into());
                 de_ui::error::render(size, &s, &t, &app)
             }
             _ => self.home_pixels(size, &s, &t, status, &date),
         };
-        self.overlay_shell_menu(base)
+        let mut pixels = self.overlay_shell_menu(base);
+        if self.nav.current == Screen::Home && self.shell_menu.is_none() {
+            if let Some(hit) = self.home_focus {
+                let prefs = self.app_prefs.prefs().clone();
+                let dock_len = self.catalog.dock(&prefs).len();
+                if let Some(rect) = de_ui::home::focus_rect(size, hit, dock_len) {
+                    if let Some(mut canvas) = de_paint::Canvas::from_existing(pixels.clone()) {
+                        let color = self.theme.accent;
+                        canvas.fill_rect(
+                            de_api::Rect::new(rect.x - 3, rect.y - 3, rect.w + 6, 3),
+                            color,
+                        );
+                        canvas.fill_rect(
+                            de_api::Rect::new(rect.x - 3, rect.bottom(), rect.w + 6, 3),
+                            color,
+                        );
+                        canvas.fill_rect(de_api::Rect::new(rect.x - 3, rect.y, 3, rect.h), color);
+                        canvas.fill_rect(de_api::Rect::new(rect.right(), rect.y, 3, rect.h), color);
+                        pixels = canvas.into_pixels();
+                    }
+                }
+            }
+        }
+        if self.nav.current == Screen::Drawer && self.shell_menu.is_none() {
+            if let Some(target) = self.drawer_focus {
+                let ids = self.visible_ids();
+                let query = self.navigation.search_query.to_lowercase();
+                let filtered: Vec<_> = ids
+                    .iter()
+                    .filter(|id| {
+                        self.catalog.find(id).is_some_and(|entry| {
+                            query.trim().is_empty()
+                                || entry.name.to_lowercase().contains(query.trim())
+                                || id.to_lowercase().contains(query.trim())
+                        })
+                    })
+                    .collect();
+                let rect = if target == crate::runtime::accessibility::DRAWER_SEARCH_ID {
+                    Some(de_ui::drawer::search_rect(size))
+                } else if target >= crate::runtime::accessibility::DRAWER_APP_BASE {
+                    let index = (target - crate::runtime::accessibility::DRAWER_APP_BASE) as usize;
+                    de_ui::drawer::app_focus_rect(
+                        size,
+                        if query.trim().is_empty() {
+                            crate::runtime::accessibility::drawer_recent_count(self)
+                        } else {
+                            0
+                        },
+                        filtered.len(),
+                        index,
+                        self.navigation.drawer_scroll,
+                    )
+                } else {
+                    None
+                };
+                if let Some(rect) = rect {
+                    if let Some(mut canvas) = de_paint::Canvas::from_existing(pixels.clone()) {
+                        let color = self.theme.accent;
+                        canvas.fill_rect(
+                            de_api::Rect::new(rect.x - 3, rect.y - 3, rect.w + 6, 3),
+                            color,
+                        );
+                        canvas.fill_rect(
+                            de_api::Rect::new(rect.x - 3, rect.bottom(), rect.w + 6, 3),
+                            color,
+                        );
+                        canvas.fill_rect(de_api::Rect::new(rect.x - 3, rect.y, 3, rect.h), color);
+                        canvas.fill_rect(de_api::Rect::new(rect.right(), rect.y, 3, rect.h), color);
+                        pixels = canvas.into_pixels();
+                    }
+                }
+            }
+        }
+        pixels
     }
 
     /// Home screen frame: wallpaper (asset or procedural), catalog icons in
@@ -193,6 +243,7 @@ impl De {
                     let at = (*slot).min(dock_ids.len());
                     dock_ids.insert(at, de_ui::home::GAP_ID.into());
                 }
+                Some(de_ui::home::DropTarget::Remove) => {}
                 None => {}
             }
         }
@@ -215,6 +266,9 @@ impl De {
             dock: &dock,
             page,
             page_count: de_ui::home::pages_for(ordered.len()),
+            removing_app: drag
+                .as_ref()
+                .is_some_and(|(_, target)| *target == Some(de_ui::home::DropTarget::Remove)),
         };
         de_ui::home::render(size, s, t, &m)
     }

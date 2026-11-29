@@ -40,8 +40,6 @@ pub(crate) struct Navigation {
     /// fill the gap instead of jumping (index of the removed slot, spring
     /// from one stride down to zero).
     pub recents_layout_shift: Option<(usize, SpringValue, Option<Instant>)>,
-    /// Whether `Screen::Settings` is currently showing the Keyboard subpage.
-    pub settings_keyboard: bool,
     /// GPU-cached static backdrop + per-card textures for 60 FPS Recents scrolling.
     pub recents_layers: Option<RecentsLayers>,
     /// Bottom gesture-bar touch glow/expand spring (`0.0` rest → `1.0` touched).
@@ -115,7 +113,6 @@ impl Navigation {
             recents_from_app: false,
             card_dismiss: None,
             recents_layout_shift: None,
-            settings_keyboard: false,
             recents_layers: None,
             nav_bar_active: SpringValue::new(0.0, SpringPreset::Snappy, MotionKind::Effects),
             nav_bar_last_tick: None,
@@ -425,7 +422,13 @@ impl De {
         }
         if std::env::var_os("DE_DISMISS_DEBUG").is_some() {
             let st = self.navigation.card_dismiss.as_ref();
-            eprintln!("dismiss_drag: dy={dy:.0} state={}", st.map_or("none".into(), |d| format!("off={:.0} closing={}", d.offset.value, d.closing)));
+            eprintln!(
+                "dismiss_drag: dy={dy:.0} state={}",
+                st.map_or("none".into(), |d| format!(
+                    "off={:.0} closing={}",
+                    d.offset.value, d.closing
+                ))
+            );
         }
         if let Some(d) = self.navigation.card_dismiss.as_mut() {
             // Up follows 1:1; down only gives a little (nothing to do there).
@@ -507,7 +510,10 @@ impl De {
             .map_or(0.0, |last| now.duration_since(last).as_secs_f32());
         let moving = d.offset.advance(dt, &self.motion_clock);
         if std::env::var_os("DE_DISMISS_DEBUG").is_some() {
-            eprintln!("dismiss_advance: dt={dt:.4} off={:.0} vel={:.0} closing={} moving={moving}", d.offset.value, d.offset.velocity, d.closing);
+            eprintln!(
+                "dismiss_advance: dt={dt:.4} off={:.0} vel={:.0} closing={} moving={moving}",
+                d.offset.value, d.offset.velocity, d.closing
+            );
         }
         // Off-screen counts as done; the window leaves when the app exits.
         let gone = d.closing && d.offset.value <= -(self.output.height as f32) * 0.98;
@@ -515,9 +521,7 @@ impl De {
             let dismissed = self.navigation.card_dismiss.take().unwrap();
             // The app really exited: cards behind the removed slot slide
             // over one stride instead of jumping next frame.
-            if dismissed.closing
-                && !self.recent_windows().contains(&dismissed.window)
-            {
+            if dismissed.closing && !self.recent_windows().contains(&dismissed.window) {
                 let size = Size::new(self.output.width as i32, self.output.height as i32);
                 let stride = de_ui::recents::card_stride(size) as f32;
                 let remaining = self.recent_windows().len();
@@ -641,8 +645,9 @@ impl De {
     /// Back inside an app, as on Android: the app gets the first say.
     /// An open menu closes first; a dialog (a toplevel with a parent) gets
     /// Escape, which every toolkit treats as "close"; anything else gets the
-    /// Back key (evdev `KEY_BACK`, keysym `XF86Back`) that browsers, Qt and
-    /// many GTK apps map to "go back". Leaving the app is the home swipe.
+    /// Back key (evdev `KEY_BACK`, keysym `XF86Back`) which app-kit maps to a
+    /// semantic navigation event. Apps minimize at their root; leaving them
+    /// remains the home swipe.
     pub(crate) fn app_back(&mut self, time_ms: u64) {
         use smithay::backend::input::KeyState;
         use smithay::input::keyboard::{FilterResult, Keycode};
@@ -822,7 +827,10 @@ impl De {
         let card_size = de_ui::recents::card_rect(size).size();
         let mut cards = Vec::with_capacity(count);
         for e in entries {
-            let snap_ptr = e.snapshot.as_ref().map(|a| std::sync::Arc::as_ptr(a) as usize);
+            let snap_ptr = e
+                .snapshot
+                .as_ref()
+                .map(|a| std::sync::Arc::as_ptr(a) as usize);
             if let Some(pos) = old_cards
                 .iter()
                 .position(|c| c.id == e.id && c.snap_ptr == snap_ptr)

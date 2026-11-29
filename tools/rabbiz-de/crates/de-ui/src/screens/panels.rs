@@ -96,7 +96,12 @@ pub fn notif_layout(size: Size, count: usize, has_media: bool) -> NotifLayout {
     let mut media = None;
     if has_media {
         if media_col {
-            media = Some(Rect::new(SIDE, NOTIF_TOP, LAND_LEFT_W, media_card::CARD_HEIGHT));
+            media = Some(Rect::new(
+                SIDE,
+                NOTIF_TOP,
+                LAND_LEFT_W,
+                media_card::CARD_HEIGHT,
+            ));
         } else {
             media = Some(Rect::new(col_x, y, col_w, media_card::CARD_HEIGHT));
             y += media_card::CARD_HEIGHT + NOTIF_GAP;
@@ -302,6 +307,14 @@ pub struct QuickTile {
     pub detail: String,
 }
 
+/// Keyboard/accessibility focus target on the Quick panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickFocus {
+    Tile(usize),
+    Settings,
+    Power,
+}
+
 /// Everything the Quick panel shows. The first four tiles are the wide pills,
 /// the rest the round toggles.
 #[derive(Debug, Clone)]
@@ -313,6 +326,8 @@ pub struct QuickModel {
     pub brightness_available: bool,
     pub volume_available: bool,
     pub feedback: Option<String>,
+    /// Visible keyboard/accessibility focus, if any.
+    pub focus: Option<QuickFocus>,
 }
 
 pub const WIDE_TILES: usize = 4;
@@ -411,6 +426,13 @@ pub fn quick_hit(size: Size, pos: Point) -> Option<QuickHit> {
         return Some(QuickHit::Volume(frac(&l.sliders[1])));
     }
     None
+}
+
+fn focus_ring(c: &mut Canvas, color: [u8; 4], r: Rect) {
+    c.fill_rect(Rect::new(r.x - 4, r.y - 4, r.w + 8, 3), color);
+    c.fill_rect(Rect::new(r.x - 4, r.bottom() + 1, r.w + 8, 3), color);
+    c.fill_rect(Rect::new(r.x - 4, r.y - 1, 3, r.h + 2), color);
+    c.fill_rect(Rect::new(r.right() + 1, r.y - 1, 3, r.h + 2), color);
 }
 
 fn slider(
@@ -613,6 +635,20 @@ fn render_quick_inner(
             );
         }
     }
+    if let Some(focus) = m.focus {
+        let rect = match focus {
+            QuickFocus::Tile(i) if i < WIDE_TILES => l.wide.get(i).copied(),
+            QuickFocus::Tile(i) => l
+                .round
+                .get(i.saturating_sub(WIDE_TILES))
+                .map(|r| Rect::new(r.x, r.y, r.w, r.h + 52)),
+            QuickFocus::Settings => Some(l.settings),
+            QuickFocus::Power => Some(l.power),
+        };
+        if let Some(r) = rect {
+            focus_ring(&mut c, t.accent, r);
+        }
+    }
     if let Some(message) = &m.feedback {
         chrome::draw_centered(&mut c, message, &style::label(ON_DIM), size.h - 104);
     }
@@ -643,6 +679,7 @@ mod tests {
             brightness_available: true,
             volume_available: true,
             feedback: None,
+            focus: None,
         }
     }
 
@@ -733,7 +770,10 @@ mod tests {
             notif_hit(SIZE, clear_all_rect(SIZE).origin(), 3, false),
             Some(NotifHit::ClearAll)
         );
-        assert_eq!(notif_hit(SIZE, clear_all_rect(SIZE).origin(), 0, false), None);
+        assert_eq!(
+            notif_hit(SIZE, clear_all_rect(SIZE).origin(), 0, false),
+            None
+        );
         assert!(
             notif_rects(SIZE, 50).len() < 50,
             "list stops above the bottom"
@@ -777,9 +817,19 @@ mod tests {
             when: "now".into(),
             icon: None,
         }];
-        let n = render_notifications(SIZE, &s, &t, &backdrop(), "09:41", "Mon, 9 Jun", &items, None);
+        let n = render_notifications(
+            SIZE,
+            &s,
+            &t,
+            &backdrop(),
+            "09:41",
+            "Mon, 9 Jun",
+            &items,
+            None,
+        );
         assert_eq!(n.size, SIZE);
-        let empty = render_notifications(SIZE, &s, &t, &backdrop(), "09:41", "Mon, 9 Jun", &[], None);
+        let empty =
+            render_notifications(SIZE, &s, &t, &backdrop(), "09:41", "Mon, 9 Jun", &[], None);
         assert_ne!(n.data, empty.data);
     }
 }

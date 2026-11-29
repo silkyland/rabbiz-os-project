@@ -153,7 +153,16 @@ impl StatusNotifierWatcher {
                 let Ok(conn) = zbus::blocking::Connection::session() else {
                     return;
                 };
-                if conn.object_server().at(PATH, WatcherIface { store: thread_store }).is_err() {
+                if conn
+                    .object_server()
+                    .at(
+                        PATH,
+                        WatcherIface {
+                            store: thread_store,
+                        },
+                    )
+                    .is_err()
+                {
                     return;
                 }
                 if conn.request_name(BUS_NAME).is_err() {

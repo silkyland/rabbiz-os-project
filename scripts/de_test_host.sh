@@ -4,6 +4,13 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DE_DIR="$REPO_ROOT/tools/rabbiz-de"
 
+# Keep host tests hermetic: several DE tests resolve persisted keyguard and
+# shell state through XDG_CONFIG_HOME. Never let a developer's live profile
+# affect test results or be modified by a test run.
+TEST_XDG_CONFIG="$(mktemp -d "${TMPDIR:-/tmp}/rabbiz-de-test-config.XXXXXX")"
+trap 'rm -rf "$TEST_XDG_CONFIG"' EXIT
+export XDG_CONFIG_HOME="$TEST_XDG_CONFIG"
+
 # Plan §10: on macOS the smithay/Linux crates cannot build (libudev, libseat,
 # gbm). Only the platform-neutral crates are host-testable; the full workspace
 # is tested in the arm64 container.

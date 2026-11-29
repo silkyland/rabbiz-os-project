@@ -4,7 +4,7 @@
 //! with Wikipedia OpenSearch fallback for Thai/English instant results.
 
 use std::process::Command;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebHit {
@@ -67,10 +67,7 @@ impl WebWorker {
     }
 
     pub fn snapshot(&self) -> WebState {
-        self.state
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default()
+        self.state.lock().map(|s| s.clone()).unwrap_or_default()
     }
 }
 
@@ -134,7 +131,9 @@ pub fn fetch_web_hits(query: &str) -> Result<Vec<WebHit>, String> {
 }
 
 fn fetch_wikipedia_fallback(query: &str) -> Option<Vec<WebHit>> {
-    let has_thai = query.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c));
+    let has_thai = query
+        .chars()
+        .any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c));
     let host = if has_thai {
         "th.wikipedia.org"
     } else {

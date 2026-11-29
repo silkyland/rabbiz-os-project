@@ -80,7 +80,12 @@ fn layout(rect: Rect) -> Layout {
 }
 
 fn dim(color: [u8; 4]) -> [u8; 4] {
-    [color[0], color[1], color[2], (u16::from(color[3]) * 2 / 5) as u8]
+    [
+        color[0],
+        color[1],
+        color[2],
+        (u16::from(color[3]) * 2 / 5) as u8,
+    ]
 }
 
 /// Paint the card contents (no background) inside `rect`; the caller lays
@@ -114,10 +119,7 @@ pub fn render_card_contents(
         if let Some(px) = text::label_clamped(m.title, title_style, l.text_w, 1) {
             let h = px.height() as i32;
             canvas.blit(
-                &Pixels::new(
-                    de_api::Size::new(px.width() as i32, h),
-                    px.data().to_vec(),
-                ),
+                &Pixels::new(de_api::Size::new(px.width() as i32, h), px.data().to_vec()),
                 Point::new(l.text_x, l.art.y + 34),
             );
             chrome::draw(
@@ -222,8 +224,14 @@ mod tests {
     fn hit_card_maps_buttons_and_body() {
         let m = sample_model();
         let l = layout(CARD);
-        assert_eq!(hit_card(CARD, center(l.prev), &m), Some(MediaCardHit::Previous));
-        assert_eq!(hit_card(CARD, center(l.play_pause), &m), Some(MediaCardHit::PlayPause));
+        assert_eq!(
+            hit_card(CARD, center(l.prev), &m),
+            Some(MediaCardHit::Previous)
+        );
+        assert_eq!(
+            hit_card(CARD, center(l.play_pause), &m),
+            Some(MediaCardHit::PlayPause)
+        );
         assert_eq!(hit_card(CARD, center(l.next), &m), Some(MediaCardHit::Next));
         assert_eq!(
             hit_card(CARD, Point::new(CARD.x + 60, CARD.y + 60), &m),
@@ -239,16 +247,28 @@ mod tests {
         let l = layout(CARD);
         assert_eq!(hit_card(CARD, center(l.prev), &m), None);
         assert_eq!(hit_card(CARD, center(l.next), &m), None);
-        assert_eq!(hit_card(CARD, center(l.play_pause), &m), Some(MediaCardHit::PlayPause));
+        assert_eq!(
+            hit_card(CARD, center(l.play_pause), &m),
+            Some(MediaCardHit::PlayPause)
+        );
     }
 
     #[test]
     fn hit_card_outside_rect_returns_none() {
         let m = sample_model();
         assert_eq!(hit_card(CARD, Point::new(0, 0), &m), None);
-        assert_eq!(hit_card(CARD, Point::new(CARD.x - 1, CARD.y + 10), &m), None);
-        assert_eq!(hit_card(CARD, Point::new(CARD.x + CARD.w, CARD.y + 10), &m), None);
-        assert_eq!(hit_card(CARD, Point::new(CARD.x + 10, CARD.y + CARD.h), &m), None);
+        assert_eq!(
+            hit_card(CARD, Point::new(CARD.x - 1, CARD.y + 10), &m),
+            None
+        );
+        assert_eq!(
+            hit_card(CARD, Point::new(CARD.x + CARD.w, CARD.y + 10), &m),
+            None
+        );
+        assert_eq!(
+            hit_card(CARD, Point::new(CARD.x + 10, CARD.y + CARD.h), &m),
+            None
+        );
     }
 
     #[test]

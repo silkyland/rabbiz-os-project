@@ -106,9 +106,7 @@ fn verify_pam_passphrase(user: &str, passphrase: &str) -> bool {
         .into_iter()
         .find(|p| Path::new(p).is_file());
     let Some(chkpwd_path) = chkpwd else {
-        eprintln!(
-            "rabbiz-auth-helper: unix_chkpwd not found; failing closed for passphrase auth"
-        );
+        eprintln!("rabbiz-auth-helper: unix_chkpwd not found; failing closed for passphrase auth");
         return false;
     };
     let Ok(mut child) = Command::new(chkpwd_path)
@@ -200,9 +198,7 @@ fn handle_request(req: &HelperRequest, caller_uid: u32) -> HelperResponse {
         AuthOutcome::Rejected { attempts_remaining } => {
             HelperResponse::Rejected { attempts_remaining }
         }
-        AuthOutcome::Cooldown { retry_after_secs } => {
-            HelperResponse::Cooldown { retry_after_secs }
-        }
+        AuthOutcome::Cooldown { retry_after_secs } => HelperResponse::Cooldown { retry_after_secs },
     }
 }
 

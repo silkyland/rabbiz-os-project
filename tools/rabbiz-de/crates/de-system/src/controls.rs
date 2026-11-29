@@ -290,8 +290,17 @@ fn hotspot_up() -> Result<(), ()> {
     output(
         "nmcli",
         &[
-            "--wait", "5", "device", "wifi", "hotspot", "con-name", HOTSPOT_CONNECTION, "ssid",
-            "RabbizOS", "password", &pw,
+            "--wait",
+            "5",
+            "device",
+            "wifi",
+            "hotspot",
+            "con-name",
+            HOTSPOT_CONNECTION,
+            "ssid",
+            "RabbizOS",
+            "password",
+            &pw,
         ],
     )
     .map(|_| ())

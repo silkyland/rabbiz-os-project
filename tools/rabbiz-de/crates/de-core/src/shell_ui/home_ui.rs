@@ -73,7 +73,9 @@ impl HomeUi {
     pub(crate) fn drag_overlay(&self, size: Size) -> Option<(Point, Option<de_api::Rect>)> {
         let d = self.drag.as_ref()?;
         let at = Point::new(d.pos.x - 56, d.pos.y - 112 - 24);
-        let hl = d.target.map(|t| home::drop_rect(size, t, d.dock_len));
+        let hl = d.target.and_then(|target| {
+            (target != DropTarget::Remove).then(|| home::drop_rect(size, target, d.dock_len))
+        });
         Some((at, hl))
     }
 
@@ -138,6 +140,13 @@ impl Geometry {
 }
 
 impl De {
+    fn set_accessible_home_page(&mut self, page: usize) {
+        if page != self.home_page && matches!(self.home_focus, Some(HomeHit::Grid(_))) {
+            self.home_focus = None;
+        }
+        self.home_page = page;
+    }
+
     fn home_geometry(&self) -> Geometry {
         let prefs = self.app_prefs.prefs();
         Geometry {
@@ -198,7 +207,7 @@ impl De {
         if self.home_ui.axis == Axis::Horizontal {
             let w = self.output.width as f32;
             self.home_ui.pager.drag(dx, w);
-            self.home_page = self.home_ui.pager.page();
+            self.set_accessible_home_page(self.home_ui.pager.page());
             self.home_dirty();
         }
     }
@@ -218,16 +227,19 @@ impl De {
         if w <= 0.0 {
             return;
         }
-        let ui = &mut self.home_ui;
-        ui.pager.set_pages(pages);
-        ui.pager.begin();
-        // Scroll right (dx > 0) = next page: the pager's `drag` subtracts
-        // dx/width, so feed it a negative pixel delta.
-        let px = -dx.signum() * w;
-        ui.pager.drag(px, w);
-        ui.pager.release(dx.signum() * 900.0, w);
-        ui.last_tick = Some(Instant::now());
-        self.home_page = ui.pager.page();
+        let page = {
+            let ui = &mut self.home_ui;
+            ui.pager.set_pages(pages);
+            ui.pager.begin();
+            // Scroll right (dx > 0) = next page: the pager's `drag` subtracts
+            // dx/width, so feed it a negative pixel delta.
+            let px = -dx.signum() * w;
+            ui.pager.drag(px, w);
+            ui.pager.release(dx.signum() * 900.0, w);
+            ui.last_tick = Some(Instant::now());
+            ui.pager.page()
+        };
+        self.set_accessible_home_page(page);
         self.home_dirty();
     }
 
@@ -253,17 +265,20 @@ impl De {
 
     /// Per-frame tick of the settle spring (called from `present_once`).
     pub(crate) fn advance_home(&mut self, now: Instant) {
-        let ui = &mut self.home_ui;
-        if !ui.pager.animating() || ui.pager.dragging() {
-            return;
-        }
-        let dt = ui
-            .last_tick
-            .map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32())
-            .clamp(0.001, 0.05);
-        ui.last_tick = Some(now);
-        let moving = ui.pager.advance(dt, &self.motion_clock);
-        self.home_page = self.home_ui.pager.page();
+        let (moving, page) = {
+            let ui = &mut self.home_ui;
+            if !ui.pager.animating() || ui.pager.dragging() {
+                return;
+            }
+            let dt = ui
+                .last_tick
+                .map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32())
+                .clamp(0.001, 0.05);
+            ui.last_tick = Some(now);
+            let moving = ui.pager.advance(dt, &self.motion_clock);
+            (moving, ui.pager.page())
+        };
+        self.set_accessible_home_page(page);
         if !moving {
             self.home_ui.last_tick = None;
         }
@@ -369,6 +384,9 @@ impl De {
                     self.app_prefs.drop_on_dock(&d.id, slot, swap_to, &g.grid);
                 }
             }
+            Some(DropTarget::Remove) => {
+                self.app_prefs.remove_from_home(&d.id);
+            }
             None => {}
         }
         // The grid may have shrunk below the current page.
@@ -423,6 +441,11 @@ impl De {
             .map(|e| e.id.clone())
             .collect();
         let page_count = home::pages_for(grid.len());
+        let removing_app = self
+            .home_ui
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.target == Some(DropTarget::Remove));
         let mut h = DefaultHasher::new();
         (
             status.clock.as_str(),
@@ -430,6 +453,7 @@ impl De {
             &grid,
             &dock_ids,
             prefs.wallpaper_id.as_str(),
+            removing_app,
         )
             .hash(&mut h);
         let key = h.finish();
@@ -446,6 +470,7 @@ impl De {
                 dock: &dock,
                 page: 0,
                 page_count: 1, // dots travel as their own layer
+                removing_app,
             };
             self.home_ui.layers = Some(Layers {
                 key,

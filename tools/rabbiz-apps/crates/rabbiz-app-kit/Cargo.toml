@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Compile Tier 1's native host simulator on Linux for CI and local preview.
+host-sim = ["dep:winit", "dep:softbuffer"]
+
 [lints]
 workspace = true
 
@@ -16,10 +20,10 @@ de-paint.workspace = true
 wayland-protocols.workspace = true
 libc.workspace = true
 serde_json.workspace = true
+winit = { workspace = true, optional = true }
+softbuffer = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+accesskit.workspace = true
+accesskit_unix.workspace = true
 smithay-client-toolkit.workspace = true
-
-[target.'cfg(not(target_os = "linux"))'.dependencies]
-winit.workspace = true
-softbuffer.workspace = true

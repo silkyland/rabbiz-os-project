@@ -3,11 +3,17 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::io::Read;
 use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
-use crate::theme_watch::ThemeWatcher;
+use crate::accessibility::unix::{
+    AppActionHandler, AppDeactivationHandler, InitialTreeHandler, to_tree_update,
+};
 pub use crate::app::{AppEvent, AppFrame, AppState, BTN_LEFT};
+use crate::theme_watch::ThemeWatcher;
 use de_api::{Point, Size};
 use de_paint::Canvas;
 use smithay_client_toolkit::{
@@ -16,26 +22,26 @@ use smithay_client_toolkit::{
     delegate_seat, delegate_shm, delegate_touch, delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
     reexports::client::{
+        Connection, Dispatch, QueueHandle,
         globals::registry_queue_init,
         protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface, wl_touch},
-        Connection, Dispatch, QueueHandle,
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
+        Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
         pointer::{PointerEvent, PointerEventKind, PointerHandler},
         touch::TouchHandler,
-        Capability, SeatHandler, SeatState,
     },
     shell::{
-        xdg::{
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
-            XdgShell,
-        },
         WaylandSurface,
+        xdg::{
+            XdgShell,
+            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
+        },
     },
-    shm::{slot::SlotPool, Shm, ShmHandler},
+    shm::{Shm, ShmHandler, slot::SlotPool},
 };
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
@@ -48,6 +54,10 @@ pub struct TextInputCtl {
     pending_delete_before: u32,
     active: Cell<bool>,
     purpose: Cell<Option<ContentPurpose>>,
+}
+
+fn is_system_back(raw_code: u32, keysym: u32) -> bool {
+    raw_code == 158 || keysym == 0x1008_ff26
 }
 
 impl Default for TextInputCtl {
@@ -159,6 +169,14 @@ struct Runner<S: AppState> {
     pointer_down: bool,
     theme_watcher: ThemeWatcher,
     state: S,
+    accessibility: Option<accesskit_unix::Adapter>,
+    last_accessibility_snapshot: Option<crate::accessibility::AccessibilitySnapshot>,
+    accessibility_tree: Arc<Mutex<Option<accesskit::TreeUpdate>>>,
+    accessibility_action_sender: mpsc::Sender<crate::accessibility::AccessibleActionRequest>,
+    accessibility_actions: mpsc::Receiver<crate::accessibility::AccessibleActionRequest>,
+    accessibility_wake_read: UnixStream,
+    accessibility_wake_write: UnixStream,
+    window_focused: bool,
     last_tick: Instant,
 }
 
@@ -202,11 +220,61 @@ impl<S: AppState> Runner<S> {
                 surf.commit();
             }
         }
+        self.sync_accessibility();
         self.dirty = false;
+    }
+
+    fn sync_accessibility(&mut self) {
+        let Some(snapshot) = self.state.accessibility_snapshot() else {
+            return;
+        };
+        let adapter_missing = self.accessibility.is_none();
+        if !adapter_missing && self.last_accessibility_snapshot.as_ref() == Some(&snapshot) {
+            return;
+        }
+        let Ok(tree) = to_tree_update(&snapshot) else {
+            return;
+        };
+        if let Ok(mut current) = self.accessibility_tree.lock() {
+            *current = Some(tree.clone());
+        }
+        self.last_accessibility_snapshot = Some(snapshot);
+        if self.accessibility.is_none() {
+            let mut adapter = accesskit_unix::Adapter::new(
+                InitialTreeHandler(Arc::clone(&self.accessibility_tree)),
+                AppActionHandler {
+                    sender: self.accessibility_action_sender.clone(),
+                    wake: self
+                        .accessibility_wake_write
+                        .try_clone()
+                        .expect("clone accessibility wake stream"),
+                },
+                AppDeactivationHandler,
+            );
+            adapter.update_window_focus_state(self.window_focused);
+            self.accessibility = Some(adapter);
+        }
+        if let Some(adapter) = self.accessibility.as_mut() {
+            adapter.update_if_active(|| tree);
+        }
+    }
+
+    fn dispatch_accessibility_actions(&mut self) {
+        while let Ok(request) = self.accessibility_actions.try_recv() {
+            let frame = self.state.handle_accessibility_request(request, &self.ti);
+            self.apply_frame(frame);
+        }
     }
 
     fn dispatch_app(&mut self, ev: AppEvent) {
         let frame = self.state.handle_event(ev, &self.ti);
+        self.apply_frame(frame);
+    }
+
+    fn apply_frame(&mut self, frame: AppFrame) {
+        if self.state.take_minimize_request() {
+            self.window.set_minimized();
+        }
         if frame.dirty {
             self.dirty = true;
         }
@@ -238,6 +306,22 @@ pub fn run_app<S: AppState + 'static>(state: S) {
     let w = 720u32;
     let h = 1600u32;
     let pool = SlotPool::new((w * h * 4 * 2) as usize, &shm).expect("shm pool");
+
+    let initial_accessibility_snapshot = state.accessibility_snapshot();
+    let accessibility_tree = Arc::new(Mutex::new(
+        initial_accessibility_snapshot
+            .as_ref()
+            .and_then(|snapshot| to_tree_update(snapshot).ok()),
+    ));
+    let (accessibility_tx, accessibility_actions) = mpsc::channel();
+    let (accessibility_wake_read, accessibility_wake_write) =
+        UnixStream::pair().expect("accessibility wake stream");
+    accessibility_wake_read
+        .set_nonblocking(true)
+        .expect("set accessibility reader nonblocking");
+    accessibility_wake_write
+        .set_nonblocking(true)
+        .expect("set accessibility writer nonblocking");
 
     let seats = SeatState::new(&globals, &qh);
     // `SeatState::new` binds seats already in the initial registry without
@@ -271,6 +355,14 @@ pub fn run_app<S: AppState + 'static>(state: S) {
         pointer_down: false,
         theme_watcher: ThemeWatcher::new(),
         state,
+        accessibility: None,
+        last_accessibility_snapshot: initial_accessibility_snapshot,
+        accessibility_tree,
+        accessibility_action_sender: accessibility_tx,
+        accessibility_actions,
+        accessibility_wake_read,
+        accessibility_wake_write,
+        window_focused: false,
         last_tick: Instant::now(),
     };
 
@@ -281,24 +373,45 @@ pub fn run_app<S: AppState + 'static>(state: S) {
     let backend = conn.backend();
     while !runner.quit {
         if runner.configured {
-            let timeout_ms = if runner.animating || runner.state.needs_tick() { 8 } else { 500 };
-            let mut pfd = libc::pollfd {
-                fd: backend.poll_fd().as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
+            let timeout_ms = if runner.animating || runner.state.needs_tick() {
+                8
+            } else {
+                500
             };
-            // SAFETY: `pfd` is a valid stack `pollfd` referencing `backend.poll_fd()`
-            // which remains open for the duration of `run_app`.
+            let mut pfds = [
+                libc::pollfd {
+                    fd: backend.poll_fd().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: runner.accessibility_wake_read.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: both stack `pollfd`s reference descriptors owned by
+            // `conn` or `runner` for the duration of this call.
             #[allow(unsafe_code)]
-            let _ = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-            if pfd.revents & libc::POLLIN != 0 {
+            let _ = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as _, timeout_ms) };
+            if pfds[0].revents & libc::POLLIN != 0 {
                 let _ = queue.blocking_dispatch(&mut runner);
             } else {
                 let _ = queue.dispatch_pending(&mut runner);
             }
+            if pfds[1].revents & libc::POLLIN != 0 {
+                let mut buf = [0; 128];
+                loop {
+                    match runner.accessibility_wake_read.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            }
         } else {
             let _ = queue.blocking_dispatch(&mut runner);
         }
+        runner.dispatch_accessibility_actions();
         let now = Instant::now();
         let dt = now.saturating_duration_since(runner.last_tick);
         runner.last_tick = now;
@@ -501,11 +614,8 @@ impl<S: AppState> TouchHandler for Runner<S> {
     ) {
     }
     fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch) {
-        let ids: Vec<i32> = self.touches.keys().copied().collect();
-        for id in ids {
-            if let Some(p) = self.touches.remove(&id) {
-                self.dispatch_app(AppEvent::TouchUp { id, pos: p });
-            }
+        for (id, pos) in std::mem::take(&mut self.touches) {
+            self.dispatch_app(AppEvent::TouchCancel { id, pos });
         }
     }
 }
@@ -582,6 +692,10 @@ impl<S: AppState> KeyboardHandler for Runner<S> {
         _: &[u32],
         _: &[Keysym],
     ) {
+        self.window_focused = true;
+        if let Some(accessibility) = self.accessibility.as_mut() {
+            accessibility.update_window_focus_state(true);
+        }
     }
     fn leave(
         &mut self,
@@ -591,6 +705,10 @@ impl<S: AppState> KeyboardHandler for Runner<S> {
         _: &wl_surface::WlSurface,
         _: u32,
     ) {
+        self.window_focused = false;
+        if let Some(accessibility) = self.accessibility.as_mut() {
+            accessibility.update_window_focus_state(false);
+        }
     }
     fn press_key(
         &mut self,
@@ -600,19 +718,16 @@ impl<S: AppState> KeyboardHandler for Runner<S> {
         _: u32,
         event: KeyEvent,
     ) {
-        // Compositor edge-back / hardware Back arrives as evdev `KEY_BACK`
-        // (raw_code 158) / `XF86Back` (`0x1008_FF26`); normalize both to
-        // Escape (`0xff1b`) so every rabbiz-app responds to swipe-back even
-        // when the XKB keymap leaves keycode 158 unmapped.
-        let keysym = if event.raw_code == 158 || event.keysym.raw() == 0x1008_ff26 {
-            0xff1b
+        // Keep the Android system Back affordance semantic and separate from
+        // keyboard Escape, even when the XKB keymap leaves KEY_BACK unmapped.
+        if is_system_back(event.raw_code, event.keysym.raw()) {
+            self.dispatch_app(AppEvent::Back);
         } else {
-            event.keysym.raw()
-        };
-        self.dispatch_app(AppEvent::Key {
-            keysym,
-            utf8: event.utf8,
-        });
+            self.dispatch_app(AppEvent::Key {
+                keysym: event.keysym.raw(),
+                utf8: event.utf8,
+            });
+        }
     }
     fn release_key(
         &mut self,
@@ -632,6 +747,19 @@ impl<S: AppState> KeyboardHandler for Runner<S> {
         _: Modifiers,
         _: u32,
     ) {
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::is_system_back;
+
+    #[test]
+    fn system_back_is_distinct_from_escape() {
+        assert!(is_system_back(158, 0));
+        assert!(is_system_back(0, 0x1008_ff26));
+        assert!(!is_system_back(1, 0xff1b));
+        assert!(!is_system_back(0, 0x61));
     }
 }
 

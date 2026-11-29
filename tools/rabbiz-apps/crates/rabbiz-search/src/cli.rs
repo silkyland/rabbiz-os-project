@@ -1,9 +1,9 @@
 //! Headless `--cli` and `--mcp` interface for `rabbiz-search`.
 
-use de_config::prefs::{search_engine_label, search_url, SEARCH_ENGINES};
 use de_config::Prefs;
+use de_config::prefs::{SEARCH_ENGINES, search_engine_label, search_url};
 use rabbiz_app_kit::mcp::Tool;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::apps::{discover_apps, filter_apps};
 use crate::web::fetch_web_hits;
@@ -173,13 +173,20 @@ pub fn run(args: &[String]) -> i32 {
                     })
                 })
                 .collect();
-            println!("{}", json!({ "default": prefs.search_engine, "engines": engines }));
+            println!(
+                "{}",
+                json!({ "default": prefs.search_engine, "engines": engines })
+            );
             0
         }
         "engine" => {
             let mut prefs = Prefs::load();
             if args.get(1).map(String::as_str) == Some("set") {
-                let id = args.get(2).map(String::as_str).unwrap_or_default().to_lowercase();
+                let id = args
+                    .get(2)
+                    .map(String::as_str)
+                    .unwrap_or_default()
+                    .to_lowercase();
                 if !SEARCH_ENGINES.iter().any(|(k, _, _)| *k == id) {
                     eprintln!("unknown search engine '{id}'");
                     return 2;

@@ -58,6 +58,64 @@ impl De {
         }
     }
 
+    fn drawer_app_menu(&self, id: &str) -> Menu {
+        let s = &self.strings;
+        let on_home = self
+            .catalog
+            .home_order(self.app_prefs.prefs())
+            .iter()
+            .any(|entry| entry.id == id);
+        let action_id = if on_home {
+            format!("app.remove_home:{id}")
+        } else {
+            format!("app.add_home:{id}")
+        };
+        Menu {
+            items: vec![Item::Action(Action::new(
+                &action_id,
+                s.get(if on_home {
+                    "menu.remove_from_home"
+                } else {
+                    "menu.add_to_home"
+                }),
+            ))],
+        }
+    }
+
+    /// Long-pressing a drawer app exposes Home membership without hiding the
+    /// app from the drawer or relying on an undocumented gesture.
+    pub(crate) fn open_drawer_app_menu(&mut self, pos: ApiPoint) -> bool {
+        if self.foreground != Foreground::Shell
+            || self.nav.current != Screen::Drawer
+            || self.menu_is_open()
+        {
+            return false;
+        }
+        let recent = self.recent_drawer_icons();
+        let ids = self.visible_ids();
+        let apps = self.app_icons(&ids);
+        let query = self.navigation.search_query.clone();
+        let Some(de_ui::drawer::DrawerHit::App(id)) = de_ui::drawer::hit_test_with_query(
+            self.output_size(),
+            &recent,
+            &apps,
+            &query,
+            self.navigation.drawer_scroll,
+            pos,
+        ) else {
+            return false;
+        };
+        let menu = self.drawer_app_menu(&id);
+        let layout = menu::layout(&menu, pos, self.output_size(), &Metrics::touch(), &measure);
+        self.shell_menu = Some(ShellMenu {
+            menu,
+            layout,
+            sel: Selection::default(),
+        });
+        self.redraw_shell();
+        true
+    }
+
     /// Open the empty-home menu at `pos` if the shell is showing the home screen and nothing (an icon, the
     /// search pill, a dock slot) is under it. Returns whether a menu was opened.
     pub(crate) fn open_home_menu(&mut self, pos: ApiPoint) -> bool {
@@ -191,18 +249,24 @@ impl De {
     }
 
     fn run_menu_action(&mut self, id: &str) {
-        match id {
-            "home.wallpaper" => {
-                let next = de_paint::wallpaper::next_id(&self.app_prefs.prefs().wallpaper_id);
-                if self.app_prefs.set_wallpaper(next) {
-                    self.wallpaper = None;
+        if let Some(app_id) = id.strip_prefix("app.add_home:") {
+            self.app_prefs.add_to_home(app_id);
+        } else if let Some(app_id) = id.strip_prefix("app.remove_home:") {
+            self.app_prefs.remove_from_home(app_id);
+        } else {
+            match id {
+                "home.wallpaper" => {
+                    let next = de_paint::wallpaper::next_id(&self.app_prefs.prefs().wallpaper_id);
+                    if self.app_prefs.set_wallpaper(next) {
+                        self.wallpaper = None;
+                    }
                 }
+                "home.settings" => self.open_settings_app(None),
+                "home.lock" => {
+                    self.power_lock();
+                }
+                other => eprintln!("rabbiz-de: unknown menu action {other}"),
             }
-            "home.settings" => self.nav.go(Screen::Settings),
-            "home.lock" => {
-                self.power_lock();
-            }
-            other => eprintln!("rabbiz-de: unknown menu action {other}"),
         }
         self.redraw_shell();
     }

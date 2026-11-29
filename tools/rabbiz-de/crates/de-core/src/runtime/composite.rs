@@ -26,6 +26,29 @@ use crate::state::{De, Foreground};
 /// Output clear colour, kept in sync with `frame::render_with`.
 const CLEAR: [u8; 4] = [22, 16, 26, 255];
 
+pub(crate) const fn should_show_app_status_bar(
+    foreground_is_app: bool,
+    has_app_window: bool,
+    transitioning: bool,
+    immersive: bool,
+) -> bool {
+    foreground_is_app && has_app_window && !transitioning && !immersive
+}
+
+pub(crate) const fn should_render_app_content(
+    foreground_is_app: bool,
+    has_app_window: bool,
+    transitioning: bool,
+) -> bool {
+    foreground_is_app && has_app_window && !transitioning
+}
+
+/// The gesture strip is shell chrome while shell surfaces are foreground, but
+/// immersive apps own the full display edge-to-edge.
+pub(crate) const fn should_show_gesture_bar(app_content_visible: bool, immersive: bool) -> bool {
+    !immersive || !app_content_visible
+}
+
 /// Compose the full output (physical pixels), or `None` before the shell
 /// produced its first frame.
 #[must_use]
@@ -57,10 +80,13 @@ pub fn composite_output(de: &De) -> Option<Pixels> {
         de_protocols::layer_shell::BELOW_WINDOWS.iter().rev(),
     );
 
-    if matches!(de.foreground, Foreground::App)
-        && de.morph.is_none()
-        && de.space.elements().next().is_some()
-    {
+    let has_app_window = de.space.elements().next().is_some();
+    let app_foreground = should_render_app_content(
+        matches!(de.foreground, Foreground::App),
+        has_app_window,
+        de.morph.is_some(),
+    );
+    if app_foreground {
         // `Space::elements()` yields bottom-to-top (back-to-front), matching
         // painter's-algorithm `canvas.blit()` so the topmost focused window
         // paints last on top of any background windows.
@@ -129,11 +155,7 @@ pub fn composite_output(de: &De) -> Option<Pixels> {
                 let card_rise = ((1.0 - pull) * (out_size.h as f32 * 0.22)).round() as i32;
                 if pull > 0.0 {
                     if let Some(bg) = layers.bg_px.as_ref() {
-                        canvas.blit_scaled(
-                            bg,
-                            de_api::Rect::new(0, 0, bg.size.w, bg.size.h),
-                            pull,
-                        );
+                        canvas.blit_scaled(bg, de_api::Rect::new(0, 0, bg.size.w, bg.size.h), pull);
                     }
                     let pos = de.navigation.recents_pager.pos();
                     // Same card motion as the GPU path (`push_recents_layers`):
@@ -225,13 +247,25 @@ pub fn composite_output(de: &De) -> Option<Pixels> {
         &map,
         de_protocols::layer_shell::ABOVE_WINDOWS.iter().rev(),
     );
+    if should_show_app_status_bar(
+        matches!(de.foreground, Foreground::App),
+        has_app_window,
+        de.morph.is_some(),
+        de.immersive,
+    ) {
+        if let Some(status) = de.app_status_px.as_ref() {
+            canvas.blit(status, ApiPoint::ZERO);
+        }
+    }
     // SystemBars: centered gesture pill sits above App/OSK and below Panels.
-    let bar = de_ui::nav_bar::gesture_bar_at(
-        canvas.size(),
-        &de.theme,
-        de.navigation.nav_bar_active.value,
-    );
-    canvas.blit(&bar, ApiPoint::new(0, canvas.size().h - bar.size.h));
+    if should_show_gesture_bar(app_foreground, de.immersive) {
+        let bar = de_ui::nav_bar::gesture_bar_at(
+            canvas.size(),
+            &de.theme,
+            de.navigation.nav_bar_active.value,
+        );
+        canvas.blit(&bar, ApiPoint::new(0, canvas.size().h - bar.size.h));
+    }
     if let (true, Some(px)) = (de.panels.pull.shown(), de.panels.active_pixels()) {
         let f = de.panels.pull.frac().clamp(0.0, 1.0);
         let y = (-(1.0 - f) * px.size.h as f32).round() as i32;
@@ -308,11 +342,15 @@ pub fn composite_output(de: &De) -> Option<Pixels> {
                     .unwrap_or_else(|| "App".to_string())
             })
             .collect();
-        let focused_idx = de.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|f| {
-            de.space
-                .elements()
-                .position(|w| w.wl_surface().is_some_and(|s| *s == f))
-        });
+        let focused_idx = de
+            .seat
+            .get_keyboard()
+            .and_then(|k| k.current_focus())
+            .and_then(|f| {
+                de.space
+                    .elements()
+                    .position(|w| w.wl_surface().is_some_and(|s| *s == f))
+            });
         let apps: Vec<de_ui::taskbar::TaskbarApp<'_>> = app_labels
             .iter()
             .enumerate()
@@ -547,6 +585,34 @@ fn read_shm(ptr: *const u8, len: usize, data: shm::BufferData) -> Option<Pixels>
         size: Size::new(data.width, data.height),
         data: out,
     })
+}
+
+#[cfg(test)]
+mod app_status_bar_tests {
+    use super::{should_render_app_content, should_show_app_status_bar, should_show_gesture_bar};
+
+    #[test]
+    fn app_status_bar_tracks_foreground_immersive_and_transition_state() {
+        assert!(should_show_app_status_bar(true, true, false, false));
+        assert!(!should_show_app_status_bar(false, true, false, false));
+        assert!(!should_show_app_status_bar(true, false, false, false));
+        assert!(!should_show_app_status_bar(true, true, true, false));
+        assert!(!should_show_app_status_bar(true, true, false, true));
+    }
+
+    #[test]
+    fn immersive_hides_system_bars_without_hiding_app_content() {
+        assert!(should_render_app_content(true, true, false));
+        assert!(!should_show_app_status_bar(true, true, false, true));
+        assert!(!should_show_gesture_bar(true, true));
+    }
+
+    #[test]
+    fn immersive_shell_surfaces_keep_the_gesture_bar() {
+        assert!(should_show_gesture_bar(false, true));
+        assert!(should_show_gesture_bar(true, false));
+        assert!(should_show_gesture_bar(false, false));
+    }
 }
 
 #[cfg(test)]

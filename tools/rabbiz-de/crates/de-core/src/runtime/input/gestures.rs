@@ -175,7 +175,9 @@ impl De {
             GestureEvent::NavResumed => {
                 if self.navigation.nav_recents_active {
                     self.resume_nav_recents_drag();
-                } else if self.foreground == Foreground::Shell && self.nav.current == Screen::Recents {
+                } else if self.foreground == Foreground::Shell
+                    && self.nav.current == Screen::Recents
+                {
                     self.show_shell(Screen::Home);
                 } else {
                     self.nav_preview(false);
@@ -376,11 +378,6 @@ impl De {
                         .drawer_slide
                         .retarget_with_velocity(h, 1200.0);
                     self.needs_present = true;
-                } else if self.nav.current == Screen::Settings && self.navigation.settings_keyboard
-                {
-                    self.navigation.settings_keyboard = false;
-                    self.shell_dirty = true;
-                    self.needs_present = true;
                 } else {
                     self.launch.cancel();
                     self.morph = None;
@@ -408,6 +405,8 @@ impl De {
                 crate::haptics::pulse(crate::haptics::HapticKind::LongPress);
                 if self.panels.shown() {
                     self.panel_long_press(pos);
+                } else if self.nav.current == Screen::Drawer {
+                    self.open_drawer_app_menu(pos);
                 } else if !self.home_lift_icon(pos) {
                     self.open_home_menu(pos);
                 }

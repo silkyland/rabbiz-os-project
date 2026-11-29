@@ -56,19 +56,31 @@ fn main() {
 
     let mut state = ViewerState::new(emu_addr, ctl_addr);
     let _ = state.poll_remote_frame();
+    let _ = state.sync_guest_state();
 
     if self_test {
+        // The virtual compositor may need a few frames to produce its first
+        // full-size buffer. A single 250 ms poll can otherwise save the
+        // offline placeholder even though the guest is already booting.
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !state.connected && std::time::Instant::now() < deadline {
+            let _ = state.poll_remote_frame();
+            if !state.connected {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
         let out = out_png
             .unwrap_or_else(|| std::env::temp_dir().join("rabbiz-emu-viewer-selftest.png"));
         match state.save_viewer_png(&out) {
             Ok(()) => {
                 let layout = state.layout();
                 println!(
-                    "rabbiz-emu-viewer self-test OK: {}x{} (panel={}px, buttons={}) -> {}",
+                    "rabbiz-emu-viewer self-test OK: {}x{} (panel={}px, buttons={}, source={}) -> {}",
                     layout.total_size.w,
                     layout.total_size.h,
                     layout.side_panel_rect.w,
                     layout.buttons.len(),
+                    if state.connected { "live" } else { "offline" },
                     out.display()
                 );
                 return;
@@ -642,7 +654,7 @@ fn run_viewer_window(state: ViewerState) {
                                 ),
                             );
                             if let Some(dev_pt) =
-                                layout.viewer_to_device(clamped_pt, self.state.preset.size())
+                                layout.viewer_to_device(clamped_pt, self.state.input_device_size())
                             {
                                 self.pending_drag_move = Some(dev_pt);
                             }
@@ -662,7 +674,7 @@ fn run_viewer_window(state: ViewerState) {
                                 let _ = self.state.poll_remote_frame();
                                 self.dirty = true;
                             } else if let Some(dev_pt) =
-                                layout.viewer_to_device(pt, self.state.preset.size())
+                                layout.viewer_to_device(pt, self.state.input_device_size())
                             {
                                 self.touch_dragging = true;
                                 self.pending_drag_move = None;
@@ -690,7 +702,7 @@ fn run_viewer_window(state: ViewerState) {
                                     ),
                                 );
                                 if let Some(dev_pt) =
-                                    layout.viewer_to_device(clamped_pt, self.state.preset.size())
+                                    layout.viewer_to_device(clamped_pt, self.state.input_device_size())
                                 {
                                     self.state.inject_touch("up", dev_pt);
                                 }
@@ -709,7 +721,7 @@ fn run_viewer_window(state: ViewerState) {
                         let layout = self.state.layout();
                         if let Some(pt) = self.cursor_canvas_point(false) {
                             if let Some(dev_pt) =
-                                layout.viewer_to_device(pt, self.state.preset.size())
+                                layout.viewer_to_device(pt, self.state.input_device_size())
                             {
                                 let end_y = (dev_pt.y + dy.clamp(-420, 420)).clamp(80, 1520);
                                 self.state.inject_smooth_swipe(

@@ -347,9 +347,7 @@ impl De {
                 // SEC-002: /dev/esfp0 reports raw DRDY IRQ edges with no biometric
                 // template verification; ignore untrusted unlock triggers until
                 // verified biometric auth (TEE/fprintd) is implemented.
-                eprintln!(
-                    "rabbiz-de: ignoring unverified fingerprint trigger from /dev/esfp0"
-                );
+                eprintln!("rabbiz-de: ignoring unverified fingerprint trigger from /dev/esfp0");
                 self.power_wake();
             }
             Some(false) if self.locked() => self.lock.fail_shake(now),

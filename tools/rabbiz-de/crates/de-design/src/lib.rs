@@ -5,6 +5,7 @@
 //! [`theme`] (mode selection + persisted mode file). Contrast contract is
 //! enforced by `tests/contrast.rs`.
 
+pub mod metrics;
 pub mod motion;
 pub mod theme;
 pub mod tokens;

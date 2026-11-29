@@ -60,14 +60,18 @@ pub(crate) fn init(dh: &DisplayHandle, handle: &LoopHandle<'static, Run>) {
 }
 
 impl smithay::wayland::xwayland_shell::XWaylandShellHandler for De {
-    fn xwayland_shell_state(&mut self) -> &mut smithay::wayland::xwayland_shell::XWaylandShellState {
+    fn xwayland_shell_state(
+        &mut self,
+    ) -> &mut smithay::wayland::xwayland_shell::XWaylandShellState {
         &mut self.xwayland_shell_state
     }
 }
 smithay::delegate_xwayland_shell!(De);
 
 impl smithay::wayland::xwayland_shell::XWaylandShellHandler for Run {
-    fn xwayland_shell_state(&mut self) -> &mut smithay::wayland::xwayland_shell::XWaylandShellState {
+    fn xwayland_shell_state(
+        &mut self,
+    ) -> &mut smithay::wayland::xwayland_shell::XWaylandShellState {
         &mut self.de.xwayland_shell_state
     }
 }

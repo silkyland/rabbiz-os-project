@@ -226,7 +226,7 @@ mod tests {
     fn cli_alarm_roundtrip() {
         let dir =
             std::env::temp_dir().join(format!("rabbiz-clock-cli-test-{}", std::process::id()));
-        std::env::set_var("XDG_DATA_HOME", &dir);
+        let _data_home = crate::model::test_data_home(dir.clone());
         let _guard = scopeguard(&dir);
 
         // add → list → toggle → remove, all through `run()`
@@ -259,8 +259,8 @@ mod tests {
 
         // `firedDay` preset rule: adding an alarm for the current minute marks
         // it fired today (same as the GUI add panel) so it doesn't ring
-        // instantly. NOTE: this test owns XDG_DATA_HOME for the whole binary —
-        // keep it a single test so parallel tests can't swap the env var.
+        // instantly. The test-only override is thread-local, so parallel tests
+        // keep using their own storage/default production data paths.
         let now = local_now();
         let time = format!("{:02}:{:02}", now.hour, now.minute);
         run(&cli_args(&["alarm-add", &time])).unwrap();

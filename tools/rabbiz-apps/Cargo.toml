@@ -29,6 +29,8 @@ publish = false
 unsafe_code = "warn"
 
 [workspace.dependencies]
+accesskit = "0.25.2"
+accesskit_unix = "0.24.1"
 de-api = { path = "../rabbiz-de/crates/de-api" }
 de-config = { path = "../rabbiz-de/crates/de-config" }
 de-design = { path = "../rabbiz-de/crates/de-design" }

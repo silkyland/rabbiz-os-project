@@ -18,12 +18,40 @@
 | Theme + accent load through `rabbiz_app_kit::load_theme()` / `ThemeWatcher`, which reads the shared `de-config::Prefs` | light/dark + user accent switch works inside every app |
 | MD3 widgets, `ScrollView`, Thai-safe `TextBuffer`, `MaterialIcon`-style `icons` come from the kit — don't re-implement them per app | consistent feel, less duplicated physics |
 | Window is one xdg toplevel; `app_id()` returns `rabbiz-<app>`, `title()` the display name | labwc / rabbiz-de maximize it like every other app |
-| Navigation: **no in-app back button** — the system back affordance maps to `AppEvent::Back`; use tabs/segmented controls for sections | one back affordance |
+| Navigation: no in-app **system Back** button — the system back affordance maps to semantic `AppEvent::Back`; toolbar arrows may provide **Up** within an app hierarchy. Back consumes one transient/navigation layer, then requests window minimize at the app root. The P14 Search overlay is transient: its root Back closes its process to return to the shell. | one system back affordance; local Up remains explicit |
 | Persistence: JSON under `~/.local/share/rabbiz-<app>/`, written atomically (`tmp` + `mv`), never in the repo | survives updates |
 | Locale: UI copy in English; Thai input/output must render (`cosmic-text` + Noto Sans) | owner writes Thai |
 | Every app ships the headless layer: `--cli <args>` runs pure logic without a window, `--mcp` serves the app's MCP tools (`rabbiz-app-kit/src/mcp.rs`) | testable + agent-drivable without a display |
 | Tests are headless: `#[cfg(test)]` units plus `TestHarness` (`harness.rs`) driving real key/touch/render paths — no Wayland needed | `cargo test --workspace` gates in `scripts/check.sh` |
 | Performance: no per-frame full-screen rescaling; lists scroll via the kit's fling physics | software raster path on the phone |
+
+### Touch interaction contract
+
+Interactive controls should use the App Kit's `PressController` (or an
+equivalent shared controller) so release activates only the matching touch
+that began inside the control. Moving outside disarms the press until a new
+down; compositor `TouchCancel` clears it without activation. Visual pressed
+state must follow the armed press, not merely whether a finger is currently
+inside the control. App-specific multi-touch gestures may keep their own
+tracking, but must not turn a cancelled touch into a tap.
+
+### Accessibility implementation status
+
+`rabbiz-app-kit` defines semantic roles/actions/states, validates app snapshots,
+and provides a wrapping `FocusOrder`; its native Wayland runner publishes
+participating app snapshots over AT-SPI through AccessKit. Clock, Calculator,
+Music, and Search expose live snapshots and support Tab / Shift+Tab / Enter
+with a visible focus ring; Music covers both library and player surfaces.
+Search exposes its editable query, matching apps, web results, and engine action.
+The DE
+shell exposes Home app launchers, Search, and All apps over AT-SPI, with Home
+keyboard focus and Enter activation. The Drawer exposes its search field and
+filtered app launchers, with Tab / Shift+Tab, Enter activation, and
+Space activation, scroll-into-view focus, and editable search value updates.
+Other shell surfaces and remaining apps still need
+semantic controls and traversal; those remain release gates.
+Accessible controls need stable roles, localized names, state, available
+actions, and deterministic focus order that mirrors their visual hierarchy.
 
 ## 2. Where files go (disjoint ownership)
 

@@ -23,6 +23,15 @@ pub(crate) const EMAIL_ROW_H: i32 = 76;
 /// First-paint stagger budget (wall-clock; no Tick needed — see
 /// `stagger_offset`). Matches notes' intro feel.
 const INTRO_TOTAL_MS: f32 = STAGGER_MAX as f32 * STAGGER_MS as f32 + 200.0;
+const MIN_TOUCH_TARGET: i32 = 48;
+
+/// Keep compact controls visually compact while giving their hit regions the
+/// platform's minimum touch size.
+fn min_touch_target(rect: Rect) -> Rect {
+    let w = rect.w.max(MIN_TOUCH_TARGET);
+    let h = rect.h.max(MIN_TOUCH_TARGET);
+    Rect::new(rect.x - (w - rect.w) / 2, rect.y - (h - rect.h) / 2, w, h)
+}
 
 // ---- Layout structs (computed identically for render and hit-test) ----
 
@@ -414,8 +423,10 @@ impl ContactsApp {
         let g = self.list_geom(w, h);
         let search = g.search;
         if search.contains(pos) {
+            let clear_glyph = Rect::new(search.x + search.w - 46, search.y + 14, 30, 30);
             if !self.search.text.is_empty()
-                && Rect::new(search.x + search.w - 46, search.y + 14, 30, 30).contains(pos)
+                // Keep the X glyph visually compact; expand only its hit area.
+                && min_touch_target(clear_glyph).contains(pos)
             {
                 return Some(Hit::SearchClear);
             }
@@ -559,7 +570,7 @@ impl ContactsApp {
                     remove,
                     ..
                 } => {
-                    if shift(remove).contains(pos) {
+                    if min_touch_target(shift(remove)).contains(pos) {
                         return Some(Hit::RemovePhone(idx));
                     }
                     if shift(number).contains(pos) {
@@ -581,7 +592,7 @@ impl ContactsApp {
                     remove,
                     ..
                 } => {
-                    if shift(remove).contains(pos) {
+                    if min_touch_target(shift(remove)).contains(pos) {
                         return Some(Hit::RemoveEmail(idx));
                     }
                     if shift(address).contains(pos) {

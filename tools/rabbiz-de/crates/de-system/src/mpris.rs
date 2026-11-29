@@ -405,11 +405,7 @@ fn str_of(v: &OwnedValue) -> Option<String> {
     <&str>::try_from(v).ok().map(str::to_owned)
 }
 
-fn read_player(
-    conn: &blocking::Connection,
-    bus: &str,
-    roots: &[&Path],
-) -> Option<MediaSnapshot> {
+fn read_player(conn: &blocking::Connection, bus: &str, roots: &[&Path]) -> Option<MediaSnapshot> {
     let props =
         blocking::Proxy::new(conn, bus, PLAYER_PATH, "org.freedesktop.DBus.Properties").ok()?;
     let all: HashMap<String, OwnedValue> = props.call("GetAll", &PLAYER_IFACE).ok()?;
@@ -417,7 +413,10 @@ fn read_player(
         .get("Metadata")
         .and_then(|v| v.clone().try_into().ok())
         .unwrap_or_default();
-    let flag = |k: &str| all.get(k).is_some_and(|v| bool::try_from(v).unwrap_or(false));
+    let flag = |k: &str| {
+        all.get(k)
+            .is_some_and(|v| bool::try_from(v).unwrap_or(false))
+    };
     let player_name = props
         .call::<_, _, OwnedValue>("Get", &(ROOT_IFACE, "Identity"))
         .ok()

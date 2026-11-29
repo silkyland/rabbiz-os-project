@@ -122,9 +122,10 @@ impl Catalog {
         hits
     }
 
-    /// Home-grid order: `prefs.home_order` first (visible only), then the
-    /// remaining visible entries in catalog order. Apps pinned to the dock
-    /// are not repeated on the grid (membership is exclusive).
+    /// Home-grid membership and order come only from persisted user data,
+    /// except while a pre-explicit-layout config is being migrated. Apps
+    /// not on Home stay available through the drawer. Dock membership is
+    /// exclusive.
     #[must_use]
     pub fn home_order<'a>(&'a self, prefs: &'a Prefs) -> Vec<&'a AppEntry> {
         let mut out: Vec<&AppEntry> = Vec::with_capacity(self.entries.len());
@@ -136,11 +137,15 @@ impl Catalog {
                 }
             }
         }
-        let tail: Vec<&AppEntry> = self
-            .visible(prefs)
-            .filter(|e| !out.iter().any(|o| o.id == e.id) && !docked.contains(&e.id.as_str()))
-            .collect();
-        out.extend(tail);
+        if !prefs.home_layout_initialized {
+            let tail: Vec<&AppEntry> = self
+                .visible(prefs)
+                .filter(|e| {
+                    !out.iter().any(|listed| listed.id == e.id) && !docked.contains(&e.id.as_str())
+                })
+                .collect();
+            out.extend(tail);
+        }
         out
     }
 
@@ -323,7 +328,11 @@ mod tests {
             "game",
             "[Desktop Entry]\nName=Game\nExec=game\nX-Rabbiz-Orientation=sensor-landscape\n",
         );
-        write_desktop(base.path(), "plain", "[Desktop Entry]\nName=Plain\nExec=plain\n");
+        write_desktop(
+            base.path(),
+            "plain",
+            "[Desktop Entry]\nName=Plain\nExec=plain\n",
+        );
         let cat = Catalog::scan_dirs(&[base.path().to_path_buf()], &["en".to_string()]);
         assert_eq!(
             cat.find("game").unwrap().orientation,
@@ -369,16 +378,36 @@ mod tests {
     }
 
     #[test]
-    fn docked_apps_are_not_repeated_on_the_grid() {
+    fn home_uses_only_explicit_membership_and_excludes_dock_apps() {
         let (_fixture, dirs) = fixture();
         let c = Catalog::scan_dirs(&dirs, &["en".to_string()]);
         let mut p = Prefs::default();
+        p.home_order = vec!["rabbiz-calculator".into(), "org.kde.dolphin".into()];
         p.pin_dock("rabbiz-calculator");
         let grid: Vec<_> = c.home_order(&p).iter().map(|e| e.id.as_str()).collect();
         assert!(!grid.contains(&"rabbiz-calculator"));
         assert!(grid.contains(&"org.kde.dolphin"));
+        assert_eq!(grid.len(), 1);
         p.unpin_dock("rabbiz-calculator");
-        assert!(c.home_order(&p).iter().any(|e| e.id == "rabbiz-calculator"));
+        assert_eq!(
+            c.home_order(&p)
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            ["rabbiz-calculator", "org.kde.dolphin"]
+        );
+    }
+
+    #[test]
+    fn legacy_partial_home_order_expands_before_persisted_migration() {
+        let (_fixture, dirs) = fixture();
+        let c = Catalog::scan_dirs(&dirs, &["en".to_string()]);
+        let prefs = Prefs::from_json(r#"{"homeOrder":["rabbiz-calculator"],"dock":[]}"#).unwrap();
+        let grid: Vec<_> = c.home_order(&prefs).iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(grid.len(), 3);
+        assert_eq!(grid[0], "rabbiz-calculator");
+        assert!(grid.contains(&"org.kde.dolphin"));
+        assert!(grid.contains(&"dupe"));
     }
 
     #[test]

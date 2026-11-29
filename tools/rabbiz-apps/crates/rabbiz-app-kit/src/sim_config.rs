@@ -55,7 +55,9 @@ impl DevicePreset {
             Self::A21sLandscape => Size::new(1600, 720),
             Self::MuyuPortrait => Size::new(1600, 2560),
             Self::MuyuLandscape => Size::new(2560, 1600),
-            Self::Custom(s) => Size::new(if s.w > 0 { s.w } else { 1 }, if s.h > 0 { s.h } else { 1 }),
+            Self::Custom(s) => {
+                Size::new(if s.w > 0 { s.w } else { 1 }, if s.h > 0 { s.h } else { 1 })
+            }
         }
     }
 
@@ -372,11 +374,7 @@ impl ViewportFit {
                 for dx in x0..x1 {
                     let sx = dx - self.dst_x as usize;
                     let si = (srow + sx) * 4;
-                    dst[drow + dx] = rgba_to_xrgb(
-                        src.data[si],
-                        src.data[si + 1],
-                        src.data[si + 2],
-                    );
+                    dst[drow + dx] = rgba_to_xrgb(src.data[si], src.data[si + 1], src.data[si + 2]);
                 }
             }
             return;
@@ -453,6 +451,35 @@ const fn rgba_to_xrgb(r: u8, g: u8, b: u8) -> u32 {
     ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
 }
 
+/// Height reserved from the app viewport while the Tier 1 mock IME is shown.
+#[must_use]
+pub fn mock_ime_height(size: Size) -> i32 {
+    if size.h < 120 {
+        return 0;
+    }
+    (size.h / 3)
+        .clamp(240, 520)
+        .min((size.h - ui::TOP_SAFE - 24).max(0))
+}
+
+/// Mock keyboard bounds shared by the app viewport and keyboard overlay.
+#[must_use]
+pub fn mock_ime_rect(size: Size) -> Rect {
+    let height = mock_ime_height(size);
+    Rect::new(0, size.h - height, size.w, height)
+}
+
+/// App drawing area after reserving the visible mock keyboard, if enabled.
+#[must_use]
+pub fn app_viewport_size(size: Size, ime_visible: bool) -> Size {
+    let bottom = if ime_visible {
+        mock_ime_rect(size).h
+    } else {
+        0
+    };
+    Size::new(size.w, (size.h - bottom).max(1))
+}
+
 /// Draw translucent simulator chrome (status safe-zone indicators, gesture pill,
 /// and optional mock OSK sheet) over a rendered app frame.
 pub fn draw_sim_chrome(
@@ -481,21 +508,38 @@ pub fn draw_sim_chrome(
     let badge = format!(
         "SIM · {} · {}",
         preset.short_label(),
-        if theme_mode == "dark" { "dark" } else { "light" }
+        if theme_mode == "dark" {
+            "dark"
+        } else {
+            "light"
+        }
     );
     let badge_style = ui::styled(15.0, 500, theme.text3);
-    ui::draw_text(canvas, &badge, &badge_style, 96, 14, Some((w - 200).max(60)));
+    ui::draw_text(
+        canvas,
+        &badge,
+        &badge_style,
+        96,
+        14,
+        Some((w - 200).max(60)),
+    );
 
     if ime_active {
         let pill = Rect::new((w - 86).max(0), 9, 66, 26);
         canvas.fill_rounded_rect(pill, 13.0, theme.accent);
-        ui::draw_centered(canvas, "IME", &ui::styled(14.0, 600, theme.text_on_accent), pill);
+        ui::draw_centered(
+            canvas,
+            "IME",
+            &ui::styled(14.0, 600, theme.text_on_accent),
+            pill,
+        );
     }
 
     // Optional mock OSK overlay so developers see bottom IME occlusion.
     if mock_osk {
-        let osk_h = (h / 3).clamp(240, 520).min(h - ui::TOP_SAFE - 24);
-        let osk_y = h - osk_h;
+        let ime_rect = mock_ime_rect(size);
+        let osk_h = ime_rect.h;
+        let osk_y = ime_rect.y;
         let osk_bg = [theme.surface2[0], theme.surface2[1], theme.surface2[2], 238];
         canvas.fill_rect(Rect::new(0, osk_y, w, osk_h), osk_bg);
         canvas.fill_rect(Rect::new(0, osk_y, w, 2), theme.line);
@@ -540,11 +584,7 @@ pub fn draw_sim_chrome(
 #[must_use]
 pub const fn char_to_xkb(ch: char) -> u32 {
     let cp = ch as u32;
-    if cp <= 0xFF {
-        cp
-    } else {
-        0x0100_0000 | cp
-    }
+    if cp <= 0xFF { cp } else { 0x0100_0000 | cp }
 }
 
 /// Filter `AppEvent::Key::utf8` so control keys (`Backspace`, `Escape`, `Delete`,
@@ -557,11 +597,7 @@ pub const fn char_to_xkb(ch: char) -> u32 {
 pub fn filter_key_utf8(keysym: u32, raw_text: Option<&str>) -> Option<String> {
     match keysym {
         XKB_RETURN => Some("\r".to_string()),
-        XKB_BACKSPACE
-        | XKB_TAB
-        | XKB_ESCAPE
-        | XKB_DELETE
-        | XKB_HOME..=XKB_END => None,
+        XKB_BACKSPACE | XKB_TAB | XKB_ESCAPE | XKB_DELETE | XKB_HOME..=XKB_END => None,
         _ => raw_text.and_then(|s| {
             if s.is_empty() || s.chars().all(char::is_control) {
                 None
@@ -579,12 +615,18 @@ mod tests {
 
     #[test]
     fn device_preset_parsing_and_cycling() {
-        assert_eq!(DevicePreset::parse("a21s"), Some(DevicePreset::A21sPortrait));
+        assert_eq!(
+            DevicePreset::parse("a21s"),
+            Some(DevicePreset::A21sPortrait)
+        );
         assert_eq!(
             DevicePreset::parse("A21S-LANDSCAPE"),
             Some(DevicePreset::A21sLandscape)
         );
-        assert_eq!(DevicePreset::parse("muyu"), Some(DevicePreset::MuyuPortrait));
+        assert_eq!(
+            DevicePreset::parse("muyu"),
+            Some(DevicePreset::MuyuPortrait)
+        );
         assert_eq!(
             DevicePreset::parse("1080x2400"),
             Some(DevicePreset::Custom(Size::new(1080, 2400)))
@@ -601,6 +643,29 @@ mod tests {
         assert_eq!(p1.cycle(), DevicePreset::MuyuPortrait);
         assert_eq!(p1.cycle().form_factor(), "tablet");
         assert_eq!(p1.cycle().cycle().cycle(), DevicePreset::A21sPortrait);
+    }
+
+    #[test]
+    fn mock_ime_reserves_the_keyboard_area_for_portrait_and_landscape() {
+        assert_eq!(mock_ime_height(Size::new(720, 1600)), 520);
+        assert_eq!(mock_ime_height(Size::new(1600, 720)), 240);
+        assert_eq!(mock_ime_height(Size::new(120, 100)), 0);
+        assert_eq!(
+            mock_ime_rect(Size::new(720, 1600)),
+            Rect::new(0, 1080, 720, 520)
+        );
+        assert_eq!(
+            app_viewport_size(Size::new(720, 1600), true),
+            Size::new(720, 1080)
+        );
+        assert_eq!(
+            app_viewport_size(Size::new(720, 1600), false),
+            Size::new(720, 1600)
+        );
+        assert_eq!(
+            app_viewport_size(Size::new(1600, 720), true),
+            Size::new(1600, 480)
+        );
     }
 
     #[test]
@@ -647,12 +712,21 @@ mod tests {
         assert_eq!(fit_wide.dst_w, 720);
         assert_eq!(fit_wide.dst_h, 1600);
         assert_eq!(fit_wide.window_to_app(100.0, 500.0), None);
-        assert_eq!(fit_wide.window_to_app(360.0, 100.0), Some(Point::new(0, 100)));
-        assert_eq!(fit_wide.window_to_app_clamped(10.0, 100.0), Point::new(0, 100));
+        assert_eq!(
+            fit_wide.window_to_app(360.0, 100.0),
+            Some(Point::new(0, 100))
+        );
+        assert_eq!(
+            fit_wide.window_to_app_clamped(10.0, 100.0),
+            Point::new(0, 100)
+        );
 
         // Downscaled half-size window
         let fit_half = ViewportFit::compute_fit(360, 800, Size::new(720, 1600));
-        assert_eq!(fit_half.window_to_app(180.0, 400.0), Some(Point::new(360, 800)));
+        assert_eq!(
+            fit_half.window_to_app(180.0, 400.0),
+            Some(Point::new(360, 800))
+        );
     }
 
     #[test]
@@ -703,7 +777,10 @@ mod tests {
         assert_eq!(filter_key_utf8(XKB_DELETE, Some("\u{7f}")), None);
         assert_eq!(filter_key_utf8(XKB_LEFT, None), None);
         assert_eq!(filter_key_utf8(XKB_RETURN, Some("\n")), Some("\r".into()));
-        assert_eq!(filter_key_utf8(char_to_xkb('7'), Some("7")), Some("7".into()));
+        assert_eq!(
+            filter_key_utf8(char_to_xkb('7'), Some("7")),
+            Some("7".into())
+        );
         assert_eq!(
             filter_key_utf8(char_to_xkb('ก'), Some("ก")),
             Some("ก".into())

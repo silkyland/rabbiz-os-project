@@ -3,10 +3,183 @@
 use crate::state::De;
 
 impl De {
+    pub(crate) fn quick_settings_accessibility_action(
+        &mut self,
+        target: u64,
+        action: accesskit::Action,
+    ) {
+        use crate::runtime::accessibility::{QUICK_POWER_ID, QUICK_SETTINGS_ID, QUICK_TILE_BASE};
+        use crate::shell_ui::panel_ui::PanelKind;
+
+        if action != accesskit::Action::Click
+            || !self.panels.shown()
+            || self.panels.kind() != PanelKind::Quick
+        {
+            return;
+        }
+        let size = de_api::Size::new(self.output.width as i32, self.output.height as i32);
+        let layout = de_ui::panels::quick_layout(size);
+        let pos = if (QUICK_TILE_BASE..QUICK_TILE_BASE + 12).contains(&target) {
+            let index = (target - QUICK_TILE_BASE) as usize;
+            let rect = if index < de_ui::panels::WIDE_TILES {
+                layout.wide[index]
+            } else {
+                layout.round[index - de_ui::panels::WIDE_TILES]
+            };
+            rect.center()
+        } else if target == QUICK_SETTINGS_ID {
+            layout.settings.center()
+        } else if target == QUICK_POWER_ID {
+            layout.power.center()
+        } else {
+            return;
+        };
+        self.panel_tap(pos);
+    }
+
+    pub(crate) fn home_accessibility_action(&mut self, target: u64, action: accesskit::Action) {
+        use crate::runtime::accessibility::{DOCK_BASE, DRAWER_ID, GRID_BASE, SEARCH_ID};
+        use accesskit::Action;
+        use de_ui::home::HomeHit;
+
+        if self.foreground != crate::state::Foreground::Shell
+            || self.nav.current != de_ui::nav::Screen::Home
+            || self.locked()
+        {
+            return;
+        }
+        let prefs = self.app_prefs.prefs().clone();
+        let ordered = self.catalog.home_order(&prefs);
+        let dock = self.catalog.dock(&prefs);
+        let page_start = self.home_page * de_ui::home::PAGE_SIZE;
+        let page_len = ordered
+            .len()
+            .saturating_sub(page_start)
+            .min(de_ui::home::PAGE_SIZE);
+        let size = de_api::Size::new(self.output.width as i32, self.output.height as i32);
+        let hit = if target == SEARCH_ID {
+            Some(HomeHit::Search)
+        } else if target == DRAWER_ID {
+            Some(HomeHit::Drawer)
+        } else if (GRID_BASE..GRID_BASE + de_ui::home::PAGE_SIZE as u64).contains(&target) {
+            let index = (target - GRID_BASE) as usize;
+            (index < page_len).then_some(HomeHit::Grid(index))
+        } else if (DOCK_BASE..DOCK_BASE + 6).contains(&target) {
+            let index = (target - DOCK_BASE) as usize;
+            (index < dock.len()).then_some(HomeHit::Dock(index))
+        } else {
+            None
+        };
+        let Some(hit) = hit else {
+            return;
+        };
+        if action == Action::Focus {
+            self.home_focus = Some(hit);
+            self.shell_dirty = true;
+            self.needs_present = true;
+        } else if action == Action::Click {
+            self.home_focus = Some(hit);
+            if let Some(rect) = de_ui::home::focus_rect(size, hit, dock.len()) {
+                self.on_shell_tap(de_api::Point::new(rect.x + rect.w / 2, rect.y + rect.h / 2));
+            }
+        }
+    }
+
+    pub(crate) fn drawer_accessibility_action(
+        &mut self,
+        target: u64,
+        action: accesskit::Action,
+        data: Option<accesskit::ActionData>,
+    ) {
+        use crate::runtime::accessibility::{DRAWER_APP_BASE, DRAWER_SEARCH_ID};
+        use accesskit::Action;
+        use de_ui::nav::Screen;
+
+        if self.foreground != crate::state::Foreground::Shell
+            || self.nav.current != Screen::Drawer
+            || self.locked()
+        {
+            return;
+        }
+        let ids = self.visible_ids();
+        let query = self.navigation.search_query.to_lowercase();
+        let filtered: Vec<String> = ids
+            .into_iter()
+            .filter(|id| {
+                self.catalog.find(id).is_some_and(|entry| {
+                    query.trim().is_empty()
+                        || entry.name.to_lowercase().contains(query.trim())
+                        || id.to_lowercase().contains(query.trim())
+                })
+            })
+            .collect();
+        let valid = target == DRAWER_SEARCH_ID
+            || (target >= DRAWER_APP_BASE && (target - DRAWER_APP_BASE) < filtered.len() as u64);
+        if !valid {
+            return;
+        }
+        if action == Action::SetValue && target == DRAWER_SEARCH_ID {
+            if let Some(accesskit::ActionData::Value(value)) = data {
+                self.navigation.search_query = value.to_string();
+                self.navigation.drawer_scroll = 0;
+                self.drawer_focus = Some(DRAWER_SEARCH_ID);
+                self.shell_dirty = true;
+                self.needs_present = true;
+            }
+            return;
+        }
+        self.drawer_focus = Some(target);
+        if action == Action::Focus {
+            if target >= DRAWER_APP_BASE {
+                let index = (target - DRAWER_APP_BASE) as usize;
+                self.navigation.drawer_scroll = de_ui::drawer::focus_scroll_offset(
+                    de_api::Size::new(self.output.width as i32, self.output.height as i32),
+                    if query.trim().is_empty() {
+                        crate::runtime::accessibility::drawer_recent_count(self)
+                    } else {
+                        0
+                    },
+                    filtered.len(),
+                    index,
+                    self.navigation.drawer_scroll,
+                );
+            }
+            self.shell_dirty = true;
+            self.needs_present = true;
+        } else if action == Action::Click {
+            if target == DRAWER_SEARCH_ID {
+                let rect = de_ui::drawer::search_rect(de_api::Size::new(
+                    self.output.width as i32,
+                    self.output.height as i32,
+                ));
+                self.on_shell_tap(rect.center());
+            } else {
+                let index = (target - DRAWER_APP_BASE) as usize;
+                if let Some(id) = filtered.get(index) {
+                    let id = id.clone();
+                    self.try_launch(&id, None);
+                }
+            }
+        }
+    }
+
+    fn set_first_run_language(&mut self, locale: de_ui::i18n::Locale) {
+        self.first_run_locale = locale;
+        self.strings = de_ui::i18n::Strings::load(locale);
+        self.first_run_save_error = false;
+        self.shell_dirty = true;
+        self.needs_present = true;
+    }
+
     /// Switch the screen to a shell surface (app keeps running).
     pub(crate) fn show_shell(&mut self, screen: de_ui::nav::Screen) {
         use crate::state::Foreground;
         use de_ui::nav::Screen;
+        let screen = if self.app_prefs.prefs().first_run_complete {
+            screen
+        } else {
+            Screen::FirstRun
+        };
         let from_overview = self.nav.current == Screen::Recents
             && self.foreground == Foreground::Shell
             && self.morph.is_none();
@@ -144,8 +317,7 @@ impl De {
                         if row.id == "web-search" {
                             self.open_web_search(&query);
                         } else {
-                            let rect =
-                                de_ui::search::icon_rect_for_query(size, &query, &rows, i);
+                            let rect = de_ui::search::icon_rect_for_query(size, &query, &rows, i);
                             self.try_launch(&row.id, rect);
                         }
                     }
@@ -198,64 +370,31 @@ impl De {
                 }
                 None => {}
             },
-            Screen::Settings => {
-                if self.navigation.settings_keyboard {
-                    let prefs = self.app_prefs.prefs();
-                    let active = de_config::keyboards::resolve_active_keyboard(prefs);
-                    let options =
-                        de_config::keyboards::discover_keyboards(prefs.allow_third_party_keyboards)
-                            .into_iter()
-                            .map(|k| de_ui::settings::keyboard::KeyboardOption {
-                                active: k.id == active.id,
-                                id: k.id,
-                                name: k.name,
-                                third_party: k.third_party,
-                                installed: k.installed,
-                            })
-                            .collect::<Vec<_>>();
-                    match de_ui::settings::keyboard::hit_test(size, &options, pos) {
-                        Some(de_ui::settings::keyboard::KeyboardHit::Back) => {
-                            self.navigation.settings_keyboard = false;
+            Screen::FirstRun => {
+                match de_ui::first_run::hit_test(size, self.default_form_factor, pos) {
+                    Some(de_ui::first_run::Hit::Thai) => {
+                        self.set_first_run_language(de_ui::i18n::Locale::Th);
+                    }
+                    Some(de_ui::first_run::Hit::English) => {
+                        self.set_first_run_language(de_ui::i18n::Locale::En);
+                    }
+                    Some(de_ui::first_run::Hit::Finish) => {
+                        let language = self.first_run_locale.code();
+                        if self.app_prefs.finish_first_run(language).is_ok() {
+                            self.catalog = de_apps::catalog::Catalog::scan(
+                                &crate::state::shell_locales_vec_for(Some(language)),
+                            );
+                            self.icon_cache.clear();
+                            self.home_ui.invalidate();
+                            self.first_run_save_error = false;
+                            self.show_shell(Screen::Home);
+                        } else {
+                            self.first_run_save_error = true;
                             self.shell_dirty = true;
                             self.needs_present = true;
                         }
-                        Some(de_ui::settings::keyboard::KeyboardHit::ToggleThirdParty) => {
-                            let next = !self.app_prefs.prefs().allow_third_party_keyboards;
-                            if self.app_prefs.set_allow_third_party_keyboards(next) {
-                                self.restart_osk();
-                                self.shell_dirty = true;
-                                self.needs_present = true;
-                            }
-                        }
-                        Some(de_ui::settings::keyboard::KeyboardHit::Select(i)) => {
-                            if let Some(opt) = options.get(i) {
-                                if self.app_prefs.set_keyboard(&opt.id) {
-                                    self.restart_osk();
-                                    self.shell_dirty = true;
-                                    self.needs_present = true;
-                                }
-                            }
-                        }
-                        None => {}
                     }
-                } else if let Some(idx) = de_ui::settings::index::hit_test(size, pos) {
-                    match de_ui::settings::index::section_key(idx) {
-                        Some("settings.display") => {
-                            let next =
-                                de_paint::wallpaper::next_id(&self.app_prefs.prefs().wallpaper_id);
-                            if self.app_prefs.set_wallpaper(next) {
-                                self.wallpaper = None;
-                                self.shell_dirty = true;
-                                self.needs_present = true;
-                            }
-                        }
-                        Some("settings.keyboard") => {
-                            self.navigation.settings_keyboard = true;
-                            self.shell_dirty = true;
-                            self.needs_present = true;
-                        }
-                        _ => {}
-                    }
+                    None => {}
                 }
             }
             Screen::Power => self.power_menu_tap(pos, false),
@@ -344,6 +483,10 @@ impl De {
     /// Spawn an app through the launch contract; failures go to the error
     /// screen, the pending launch resolves on `new_toplevel`.
     pub fn try_launch(&mut self, desktop_id: &str, source: Option<de_api::Rect>) {
+        if !self.app_prefs.prefs().first_run_complete {
+            self.show_shell(de_ui::nav::Screen::FirstRun);
+            return;
+        }
         self.launch.cancel();
         self.morph = None;
         if let Some(window) = self.recent_windows().into_iter().find(|w| {

@@ -203,6 +203,14 @@ impl ScrollView {
         true
     }
 
+    /// Cancels a drag without starting an inertial fling. If the cancelled
+    /// gesture left the view overscrolled, `tick` continues the snap-back.
+    pub fn on_touch_cancel(&mut self) {
+        self.dragging = false;
+        self.drag_started = false;
+        self.velocity = 0.0;
+    }
+
     /// Advances inertial fling and overscroll snap-back by `dt_secs` seconds.
     ///
     /// Returns `true` while the view is still animating and needs another frame.
@@ -362,6 +370,66 @@ mod tests {
 
         assert_eq!(sv.offset(), 0.0);
         assert_eq!(sv.offset_i32(), 0);
+        assert!(!sv.is_animating());
+    }
+
+    #[test]
+    fn cancelled_drag_does_not_start_a_fling() {
+        let mut sv = ScrollView::new();
+        sv.set_bounds(2000.0, 600.0);
+        sv.on_touch_down(500.0, 0);
+        assert!(sv.on_touch_move(400.0, 20));
+        let offset = sv.offset();
+        assert!(sv.velocity.abs() >= STOP_VELOCITY);
+
+        sv.on_touch_cancel();
+
+        assert!(!sv.dragging);
+        assert_eq!(sv.velocity, 0.0);
+        assert!(!sv.is_animating());
+        assert!(!sv.tick(0.1));
+        assert_eq!(sv.offset(), offset);
+    }
+
+    #[test]
+    fn cancelled_overscroll_still_snaps_back() {
+        let mut sv = ScrollView::new();
+        sv.set_bounds(2000.0, 600.0);
+        sv.on_touch_down(100.0, 0);
+        assert!(sv.on_touch_move(220.0, 30));
+        assert!(sv.offset() < 0.0);
+
+        sv.on_touch_cancel();
+
+        assert!(sv.is_animating());
+        for _ in 0..100 {
+            if !sv.tick(0.05) {
+                break;
+            }
+        }
+        assert_eq!(sv.offset(), 0.0);
+        assert!(!sv.is_animating());
+    }
+
+    #[test]
+    fn cancelled_bottom_overscroll_snaps_back_to_max() {
+        let mut sv = ScrollView::new();
+        sv.set_bounds(2000.0, 600.0);
+        let max = sv.max_offset();
+        sv.scroll_to(max);
+        sv.on_touch_down(500.0, 0);
+        assert!(sv.on_touch_move(400.0, 30));
+        assert!(sv.offset() > max);
+
+        sv.on_touch_cancel();
+
+        assert!(!sv.dragging);
+        for _ in 0..100 {
+            if !sv.tick(0.05) {
+                break;
+            }
+        }
+        assert_eq!(sv.offset(), max);
         assert!(!sv.is_animating());
     }
 

@@ -36,9 +36,8 @@ pub fn is_valid_desktop_id(id: &str) -> bool {
     {
         return false;
     }
-    id.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-')
-    })
+    id.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
 /// Launch `<desktop-id>` detached from the compositor.
@@ -86,11 +85,18 @@ pub fn resolve_default_for_mime(
     mime_apps: &crate::mime::MimeApps,
 ) -> Option<String> {
     let valid = |desktop_file_id: &str| {
-        let stem = desktop_file_id.strip_suffix(".desktop").unwrap_or(desktop_file_id);
+        let stem = desktop_file_id
+            .strip_suffix(".desktop")
+            .unwrap_or(desktop_file_id);
         entries.iter().any(|e| e.id == stem)
     };
     if let Some(chosen) = mime_apps.default_app(mime, Some(&valid)) {
-        return Some(chosen.strip_suffix(".desktop").unwrap_or(&chosen).to_string());
+        return Some(
+            chosen
+                .strip_suffix(".desktop")
+                .unwrap_or(&chosen)
+                .to_string(),
+        );
     }
     let catalog_iter = entries.iter().flat_map(|e| {
         e.mime_types

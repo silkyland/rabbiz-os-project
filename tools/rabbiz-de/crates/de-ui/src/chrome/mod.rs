@@ -136,7 +136,7 @@ pub fn draw_centered_x(c: &mut Canvas, s: &str, st: &text::LabelStyle, cx: i32, 
 
 /// What the status bar paints (M3-T1): built from `ServicesSnapshot` + the
 /// clock string the compositor formats (the shell never reads time itself).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // indicator flags, not a state machine
 pub struct StatusInfo {
     pub clock: String,

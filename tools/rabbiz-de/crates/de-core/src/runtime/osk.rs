@@ -265,14 +265,6 @@ impl De {
             }
         }
     }
-
-    /// Switch keyboards at runtime (e.g. from Settings -> Keyboard).
-    pub(crate) fn restart_osk(&mut self) {
-        self.osk = None;
-        self.osk_respawn_at = None;
-        self.osk_spawned_at = None;
-        self.check_osk();
-    }
 }
 
 /// A child that died fast (missing binary, crash loop) backs off; a

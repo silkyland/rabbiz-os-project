@@ -8,10 +8,10 @@ use std::time::Instant;
 
 use de_api::{Pixels, Point, Size};
 use de_ui::nav::Screen;
-use de_ui::panels::{self, NotifHit, Notification, QuickHit, QuickModel, QuickTile};
+use de_ui::panels::{self, NotifHit, Notification, QuickFocus, QuickHit, QuickModel, QuickTile};
 use de_ui::pull::Pull;
 
-use crate::state::{De, Foreground};
+use crate::state::{De, Foreground, MOCK_NOTIFICATION_BASE};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PanelKind {
@@ -275,7 +275,7 @@ impl De {
             }
             self.lock.stale = true;
         }
-        self.panels.notifications = entries
+        let server_notifications = entries
             .into_iter()
             .map(|e| Notification {
                 id: e.id,
@@ -286,6 +286,11 @@ impl De {
                 icon: None,
             })
             .collect();
+        self.panels.notifications = merge_mock_notifications(
+            server_notifications,
+            &self.panels.notifications,
+            MOCK_NOTIFICATION_BASE,
+        );
         self.panels.stale = [true; 2];
         self.panels.content_gen += 1;
         self.meta_cache = None;
@@ -304,6 +309,14 @@ impl De {
     }
 
     fn panel_touch(&mut self) {
+        self.needs_present = true;
+    }
+
+    /// Quick Settings content changed outside the touch dispatcher
+    /// (keyboard/accessibility focus): invalidate both cached panel rasters.
+    pub(crate) fn quick_content_touch(&mut self) {
+        self.panels.stale = [true; 2];
+        self.panels.content_gen += 1;
         self.needs_present = true;
     }
 
@@ -461,8 +474,13 @@ impl De {
         if !self.panel_allowed() {
             return false;
         }
+        self.quick_focus = None;
         self.panels.kind = kind;
         self.panels.capture_pending = true;
+        // Opening the shade is the user's acknowledgement of the interruption;
+        // keep the notification in the list but retire the floating duplicate.
+        let now_ms = self.uptime_ms(std::time::Instant::now());
+        self.hun_fx.swipe_up(now_ms);
         self.panels.pull.open();
         self.panels.last_tick = None;
         self.panel_touch();
@@ -470,6 +488,7 @@ impl De {
     }
 
     pub(crate) fn panel_close(&mut self) {
+        self.quick_focus = None;
         if self.panels.pull.shown() {
             self.panels.pull.close();
             self.panels.last_tick = None;
@@ -627,8 +646,7 @@ impl De {
                     }
                 }
                 Some(QuickHit::Settings) => {
-                    self.panel_close();
-                    self.show_shell_screen(Screen::Settings);
+                    self.open_settings_app(None);
                 }
                 Some(QuickHit::Power) => {
                     self.panel_close();
@@ -653,18 +671,31 @@ impl De {
             _ => None,
         };
         if let Some(sec) = section {
-            self.panel_close();
-            let _ = std::process::Command::new("setsid")
-                .args(["rabbiz-settings", "--open", sec])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
-            self.needs_present = true;
+            self.open_settings_app(Some(sec));
         }
     }
 
-    fn quick_model(&self) -> QuickModel {
+    /// Launch the full Settings app, optionally opening a specific section.
+    /// The shell's former Settings screen only implemented Display and
+    /// Keyboard; every shared entry point now opens the complete app.
+    pub(crate) fn open_settings_app(&mut self, section: Option<&str>) {
+        let args = settings_app_args(section);
+        match std::process::Command::new("setsid")
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(_) => {
+                self.panel_close();
+                self.needs_present = true;
+            }
+            Err(error) => eprintln!("rabbiz-de: could not launch Settings: {error}"),
+        }
+    }
+
+    pub(crate) fn quick_model(&self) -> QuickModel {
         let s = &self.strings;
         let tiles = TILES
             .iter()
@@ -699,6 +730,20 @@ impl De {
                 }
             })
             .collect();
+        let focus = self.quick_focus.and_then(|target| {
+            use crate::runtime::accessibility::{
+                QUICK_POWER_ID, QUICK_SETTINGS_ID, QUICK_TILE_BASE,
+            };
+            if (QUICK_TILE_BASE..QUICK_TILE_BASE + TILES.len() as u64).contains(&target) {
+                Some(QuickFocus::Tile((target - QUICK_TILE_BASE) as usize))
+            } else if target == QUICK_SETTINGS_ID {
+                Some(QuickFocus::Settings)
+            } else if target == QUICK_POWER_ID {
+                Some(QuickFocus::Power)
+            } else {
+                None
+            }
+        });
         QuickModel {
             tiles,
             brightness: self.panels.brightness,
@@ -712,6 +757,7 @@ impl De {
             } else {
                 None
             },
+            focus,
         }
     }
 
@@ -828,7 +874,6 @@ impl De {
                         &date,
                         &notifications,
                         media_view(media.as_ref(), media_art.as_ref()),
-
                     ),
                 };
                 let _ = tx.send(px);
@@ -863,7 +908,6 @@ impl De {
                         &date,
                         &notifications,
                         media_view(media.as_ref(), media_art.as_ref()),
-
                     ),
                 };
                 let _ = tx.send(px);
@@ -883,6 +927,72 @@ impl De {
         self.nav.current = screen;
         self.shell_dirty = true;
         self.needs_present = true;
+    }
+}
+
+fn merge_mock_notifications(
+    server: Vec<Notification>,
+    cached: &[Notification],
+    mock_base: u32,
+) -> Vec<Notification> {
+    let mut merged: Vec<Notification> = cached
+        .iter()
+        .filter(|n| n.id >= mock_base)
+        .cloned()
+        .collect();
+    for n in server {
+        if !merged.iter().any(|existing| existing.id == n.id) {
+            merged.push(n);
+        }
+    }
+    merged
+}
+
+fn settings_app_args(section: Option<&str>) -> Vec<String> {
+    let mut args = vec!["rabbiz-settings".to_string()];
+    if let Some(section) = section {
+        args.extend(["--open".to_string(), section.to_string()]);
+    }
+    args
+}
+
+#[cfg(test)]
+mod settings_app_args_tests {
+    use super::{merge_mock_notifications, settings_app_args};
+    use de_ui::panels::Notification;
+
+    fn notification(id: u32) -> Notification {
+        Notification {
+            id,
+            app: "app".into(),
+            title: "title".into(),
+            body: "body".into(),
+            when: "now".into(),
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn server_snapshots_do_not_drop_mock_notifications() {
+        let cached = vec![notification(10_000), notification(10_001)];
+        let merged = merge_mock_notifications(vec![notification(1)], &cached, 10_000);
+        assert_eq!(
+            merged.iter().map(|n| n.id).collect::<Vec<_>>(),
+            [10_000, 10_001, 1]
+        );
+    }
+
+    #[test]
+    fn settings_entry_opens_full_app_or_requested_section() {
+        assert_eq!(settings_app_args(None), ["rabbiz-settings"]);
+        assert_eq!(
+            settings_app_args(Some("wifi")),
+            ["rabbiz-settings", "--open", "wifi"]
+        );
+        assert_eq!(
+            settings_app_args(Some("bluetooth")),
+            ["rabbiz-settings", "--open", "bluetooth"]
+        );
     }
 }
 

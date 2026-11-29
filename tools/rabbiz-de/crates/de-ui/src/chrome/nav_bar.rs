@@ -38,16 +38,11 @@ pub fn gesture_bar_at(output: Size, theme: &Theme, active: f32) -> Pixels {
             h + glow_pad * 2,
         );
         let glow_alpha = (56.0 * t).round() as u8;
-        c.fill_rounded_rect(
-            glow,
-            (glow.h as f32) * 0.5,
-            [255, 255, 255, glow_alpha],
-        );
+        c.fill_rounded_rect(glow, (glow.h as f32) * 0.5, [255, 255, 255, glow_alpha]);
     }
 
-    let lerp_u8 = |a: u8, b: u8| -> u8 {
-        (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8
-    };
+    let lerp_u8 =
+        |a: u8, b: u8| -> u8 { (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8 };
     let color = [
         lerp_u8(theme.text3[0], 255),
         lerp_u8(theme.text3[1], 255),
@@ -68,9 +63,8 @@ mod tests {
         let size = Size::new(720, 1600);
         let rest = gesture_bar_at(size, &tokens::DEFAULT, 0.0);
         let active = gesture_bar_at(size, &tokens::DEFAULT, 1.0);
-        let count_lit = |px: &Pixels| -> usize {
-            px.data.chunks_exact(4).filter(|p| p[3] > 200).count()
-        };
+        let count_lit =
+            |px: &Pixels| -> usize { px.data.chunks_exact(4).filter(|p| p[3] > 200).count() };
         let center_luma = |px: &Pixels| -> u32 {
             let idx = ((12 * px.size.w + px.size.w / 2) * 4) as usize;
             u32::from(px.data[idx]) + u32::from(px.data[idx + 1]) + u32::from(px.data[idx + 2])

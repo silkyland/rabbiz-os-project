@@ -31,7 +31,9 @@ use std::time::Instant;
 use rabbiz_app_kit::{
     icons,
     scroll::{self, ScrollView},
-    text, tokens, ui, widgets, AppEvent, AppFrame, AppState, Canvas, Rect, TextInputCtl, Theme,
+    text, tokens, ui, widgets, AccessibilitySnapshot, AccessibleAction, AccessibleActionRequest,
+    AccessibleNode, AccessibleRole, AccessibleState, AppEvent, AppFrame, AppState, Canvas,
+    FocusOrder, Rect, TextInputCtl, Theme,
 };
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose;
 
@@ -60,6 +62,41 @@ const BLINK_PERIOD: f32 = 1.06;
 /// `arrow_forward` — verified against the bundled MaterialIconsRound cmap
 /// (same check icons.rs runs); not yet exported by `rabbiz_app_kit::icons`.
 const ICON_ARROW_FORWARD: &str = "\u{e5c8}";
+const A11Y_ROOT: u64 = 1;
+const A11Y_OUTPUT: u64 = 10;
+const A11Y_PROMPT: u64 = 11;
+const A11Y_RUN: u64 = 12;
+const A11Y_JUMP: u64 = 13;
+const A11Y_KEY_BASE: u64 = 100;
+
+fn a11y_node(
+    id: u64,
+    parent: Option<u64>,
+    role: AccessibleRole,
+    name: impl Into<String>,
+    value: Option<String>,
+    bounds: Rect,
+    enabled: bool,
+    focused: bool,
+    selected: bool,
+    actions: Vec<AccessibleAction>,
+) -> AccessibleNode {
+    AccessibleNode {
+        id,
+        parent,
+        role,
+        name: name.into(),
+        value,
+        bounds,
+        state: AccessibleState {
+            enabled,
+            focused,
+            selected,
+            ..AccessibleState::default()
+        },
+        actions,
+    }
+}
 
 /// What a quick-key button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,6 +278,10 @@ struct TerminalApp {
     geom: Option<Layout>,
     blink: f32,
     cursor_on: bool,
+    /// Semantic Back reached the terminal root; consumed once by the runtime.
+    minimize_pending: bool,
+    focus_order: FocusOrder,
+    keyboard_focus_visible: bool,
 }
 
 impl TerminalApp {
@@ -267,6 +308,9 @@ impl TerminalApp {
             geom: None,
             blink: 0.0,
             cursor_on: true,
+            minimize_pending: false,
+            focus_order: FocusOrder::default(),
+            keyboard_focus_visible: false,
         }
     }
 
@@ -314,8 +358,7 @@ impl TerminalApp {
 
     fn keys_max_for(&self, row_w: i32) -> i32 {
         let widths = key_widths();
-        let content_w: i32 =
-            widths.iter().sum::<i32>() + KEY_GAP * (KEYS.len() as i32 - 1).max(0);
+        let content_w: i32 = widths.iter().sum::<i32>() + KEY_GAP * (KEYS.len() as i32 - 1).max(0);
         (content_w - row_w).max(0)
     }
 
@@ -372,10 +415,7 @@ impl TerminalApp {
         }
         self.hist.push(&cmd);
         // Echo the full prompt like a real shell: `~/dir $ cmd`.
-        self.push_line(
-            LineKind::Out,
-            format!("{} $ {}", disp_cwd(&self.cwd), cmd),
-        );
+        self.push_line(LineKind::Out, format!("{} $ {}", disp_cwd(&self.cwd), cmd));
         self.snap_bottom = true;
 
         if cmd == "clear" {
@@ -518,6 +558,207 @@ impl TerminalApp {
         }
         self.ctrl = false;
         self.edit.insert_str(s);
+    }
+
+    fn semantic_snapshot(&self) -> Option<AccessibilitySnapshot> {
+        let g = self.geom.as_ref()?;
+        let width = g.keys_row.right() + ui::MARGIN;
+        let height = g.keys_row.bottom() + ui::BOTTOM_SAFE;
+        let focused = self.focus_order.focused();
+        let mut nodes = vec![a11y_node(
+            A11Y_ROOT,
+            None,
+            AccessibleRole::Window,
+            "Terminal",
+            None,
+            Rect::new(0, 0, width.max(1), height.max(1)),
+            true,
+            false,
+            false,
+            vec![],
+        )];
+        nodes.push(a11y_node(
+            A11Y_OUTPUT,
+            Some(A11Y_ROOT),
+            AccessibleRole::List,
+            "Terminal output",
+            None,
+            g.view,
+            true,
+            focused == Some(A11Y_OUTPUT),
+            false,
+            vec![],
+        ));
+        let first = (self.sv.offset_i32() / TERM_LH).max(0) as usize;
+        let visible = (g.view.h / TERM_LH).max(1) as usize;
+        for (row, (text, _)) in self.wrapped.iter().enumerate().skip(first).take(visible) {
+            nodes.push(a11y_node(
+                1_000 + row as u64,
+                Some(A11Y_OUTPUT),
+                AccessibleRole::StaticText,
+                format!("Output line {}", row + 1),
+                Some(text.clone()),
+                Rect::new(
+                    g.view.x,
+                    g.view.y + (row - first) as i32 * TERM_LH,
+                    g.view.w,
+                    TERM_LH,
+                ),
+                true,
+                false,
+                false,
+                vec![],
+            ));
+        }
+        nodes.push(a11y_node(
+            A11Y_PROMPT,
+            Some(A11Y_ROOT),
+            AccessibleRole::TextField,
+            "Command input",
+            Some(self.edit.as_str().to_owned()),
+            g.prompt,
+            true,
+            focused == Some(A11Y_PROMPT),
+            false,
+            vec![AccessibleAction::Focus, AccessibleAction::SetValue],
+        ));
+        if let Some((rect, index)) = g
+            .keys
+            .iter()
+            .find(|(_, index)| KEYS[*index].act == Act::Run)
+        {
+            let _ = index;
+            nodes.push(a11y_node(
+                A11Y_RUN,
+                Some(A11Y_ROOT),
+                AccessibleRole::Button,
+                "Run command",
+                None,
+                *rect,
+                true,
+                focused == Some(A11Y_RUN),
+                false,
+                vec![AccessibleAction::Focus, AccessibleAction::Activate],
+            ));
+        }
+        if let Some(rect) = g.jump {
+            nodes.push(a11y_node(
+                A11Y_JUMP,
+                Some(A11Y_ROOT),
+                AccessibleRole::Button,
+                "Jump to latest output",
+                None,
+                rect,
+                true,
+                focused == Some(A11Y_JUMP),
+                false,
+                vec![AccessibleAction::Focus, AccessibleAction::Activate],
+            ));
+        }
+        for (rect, index) in &g.keys {
+            let action = KEYS[*index].act;
+            if action == Act::Run {
+                continue;
+            }
+            let id = A11Y_KEY_BASE + *index as u64;
+            let name = match action {
+                Act::Esc => "Clear command input".to_string(),
+                Act::Tab => "Insert tab".to_string(),
+                Act::Ctrl => if self.ctrl {
+                    "Release Ctrl"
+                } else {
+                    "Hold Ctrl"
+                }
+                .to_string(),
+                Act::Clear => "Clear terminal output".to_string(),
+                Act::Sym(c) => format!("Insert {c}"),
+                Act::Left => "Move cursor left".into(),
+                Act::Right => "Move cursor right".into(),
+                Act::Up => "Previous command".into(),
+                Act::Down => "Next command".into(),
+                Act::Run => unreachable!(),
+            };
+            nodes.push(a11y_node(
+                id,
+                Some(A11Y_ROOT),
+                AccessibleRole::Button,
+                name,
+                None,
+                *rect,
+                true,
+                focused == Some(id),
+                action == Act::Ctrl && self.ctrl,
+                vec![AccessibleAction::Focus, AccessibleAction::Activate],
+            ));
+        }
+        let snapshot = AccessibilitySnapshot {
+            root: A11Y_ROOT,
+            nodes,
+        };
+        snapshot.validate().ok()?;
+        Some(snapshot)
+    }
+
+    fn sync_accessibility_focus(&mut self) {
+        if let Some(snapshot) = self.semantic_snapshot() {
+            self.focus_order.set_ids(snapshot.focusable_ids());
+        }
+    }
+
+    fn move_accessibility_focus(&mut self, reverse: bool) -> bool {
+        self.sync_accessibility_focus();
+        let next = if self.keyboard_focus_visible {
+            self.focus_order.next(reverse)
+        } else {
+            self.semantic_snapshot().and_then(|snapshot| {
+                let ids = snapshot.focusable_ids();
+                let id = if reverse {
+                    ids.last().copied()
+                } else {
+                    ids.first().copied()
+                }?;
+                self.focus_order.focus(id).then_some(id)
+            })
+        };
+        self.keyboard_focus_visible = next.is_some();
+        self.keyboard_focus_visible
+    }
+
+    fn activate_accessible(&mut self, id: u64, ti: &TextInputCtl) -> Option<bool> {
+        if id == A11Y_PROMPT {
+            self.set_osk(true, ti);
+            return Some(false);
+        }
+        if id == A11Y_RUN {
+            return Some(self.submit());
+        }
+        if id == A11Y_JUMP {
+            self.sv.scroll_to(self.sv.max_offset());
+            return Some(false);
+        }
+        let index = id.checked_sub(A11Y_KEY_BASE)? as usize;
+        let key = KEYS.get(index)?;
+        Some(self.act(key.act))
+    }
+
+    fn focus_accessible(&mut self, id: u64, ti: &TextInputCtl) -> bool {
+        if !self.focus_order.focus(id) {
+            return false;
+        }
+        self.keyboard_focus_visible = true;
+        if id == A11Y_PROMPT {
+            self.set_osk(true, ti);
+        }
+        true
+    }
+
+    fn focus_bounds(&self) -> Option<Rect> {
+        let id = self.focus_order.focused()?;
+        self.semantic_snapshot()?
+            .nodes
+            .into_iter()
+            .find(|node| node.id == id)
+            .map(|node| node.bounds)
     }
 
     fn refresh_wrap(&mut self, cols: usize) {
@@ -708,6 +949,17 @@ impl AppState for TerminalApp {
         let mut dirty = false;
         let mut quit = false;
         match event {
+            AppEvent::Back => {
+                if self.ctrl {
+                    self.ctrl = false;
+                    dirty = true;
+                } else if self.osk_active {
+                    self.set_osk(false, ti);
+                    dirty = true;
+                } else {
+                    self.minimize_pending = true;
+                }
+            }
             AppEvent::TouchDown { pos, .. } => {
                 if let Some(g) = &self.geom {
                     if g.keys_row.contains(pos) {
@@ -794,6 +1046,15 @@ impl AppState for TerminalApp {
                     dirty = true;
                 }
             }
+            AppEvent::TouchCancel { .. } => {
+                self.keys_drag = None;
+                self.pressed = None;
+                self.jump_pressed = false;
+                if self.log_tap.take().is_some() {
+                    self.sv.on_touch_cancel();
+                }
+                dirty = true;
+            }
             AppEvent::Scroll { dy, .. } => {
                 // Mouse wheel / touchpad: positive dy scrolls content down.
                 self.sv.scroll_by(dy);
@@ -810,6 +1071,31 @@ impl AppState for TerminalApp {
                 dirty = true;
             }
             AppEvent::Key { keysym, utf8 } => {
+                if matches!(keysym, 0xff09 | 0xfe20) {
+                    let _ = self.move_accessibility_focus(keysym == 0xfe20);
+                    return AppFrame {
+                        dirty: true,
+                        animating: self.osk_active || self.sv.is_animating(),
+                        quit,
+                    };
+                }
+                let focused = self.focus_order.focused();
+                if self.keyboard_focus_visible
+                    && focused.is_some_and(|id| id != A11Y_PROMPT)
+                    && matches!(keysym, 0xff0d | 0xff8d | 0x20)
+                {
+                    if let Some(id) = focused {
+                        if let Some(should_quit) = self.activate_accessible(id, ti) {
+                            quit = should_quit;
+                            dirty = true;
+                            return AppFrame {
+                                dirty,
+                                animating: self.osk_active || self.sv.is_animating(),
+                                quit,
+                            };
+                        }
+                    }
+                }
                 match keysym {
                     0xFF0D => quit = self.submit(), // Return
                     0xFF08 => {
@@ -871,6 +1157,93 @@ impl AppState for TerminalApp {
         }
     }
 
+    fn take_minimize_request(&mut self) -> bool {
+        std::mem::take(&mut self.minimize_pending)
+    }
+
+    fn accessibility_snapshot(&self) -> Option<AccessibilitySnapshot> {
+        self.semantic_snapshot()
+    }
+
+    fn handle_accessibility_action(
+        &mut self,
+        target_node: u64,
+        action: AccessibleAction,
+        ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.handle_accessibility_request(
+            AccessibleActionRequest {
+                target_node,
+                action,
+                value: None,
+            },
+            ti,
+        )
+    }
+
+    fn handle_accessibility_request(
+        &mut self,
+        request: AccessibleActionRequest,
+        ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.sync_accessibility_focus();
+        let Some(snapshot) = self.semantic_snapshot() else {
+            return AppFrame::default();
+        };
+        let Some(node) = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == request.target_node)
+        else {
+            return AppFrame::default();
+        };
+        if !node.state.enabled || !node.actions.contains(&request.action) {
+            return AppFrame::default();
+        }
+        if request.action == AccessibleAction::SetValue {
+            if request.target_node != A11Y_PROMPT {
+                return AppFrame::default();
+            }
+            let Some(value) = request.value else {
+                return AppFrame::default();
+            };
+            if !self.focus_accessible(A11Y_PROMPT, ti) {
+                return AppFrame::default();
+            }
+            self.edit.set(&value.replace(['\n', '\r'], " "));
+            ti.set_surrounding(self.edit.as_str(), self.edit.cursor());
+        } else {
+            match request.action {
+                AccessibleAction::Focus => {
+                    if !self.focus_accessible(request.target_node, ti) {
+                        return AppFrame::default();
+                    }
+                }
+                AccessibleAction::Activate | AccessibleAction::Toggle => {
+                    if !self.focus_accessible(request.target_node, ti) {
+                        return AppFrame::default();
+                    }
+                    let Some(quit) = self.activate_accessible(request.target_node, ti) else {
+                        return AppFrame::default();
+                    };
+                    self.sync_accessibility_focus();
+                    return AppFrame {
+                        dirty: true,
+                        animating: self.osk_active || self.sv.is_animating(),
+                        quit,
+                    };
+                }
+                _ => return AppFrame::default(),
+            }
+        }
+        self.sync_accessibility_focus();
+        AppFrame {
+            dirty: true,
+            animating: self.osk_active || self.sv.is_animating(),
+            quit: false,
+        }
+    }
+
     fn render(&mut self, canvas: &mut Canvas, theme: &Theme) {
         let w = canvas.size().w;
         let h = canvas.size().h;
@@ -884,7 +1257,11 @@ impl AppState for TerminalApp {
         let mut st_err = st;
         st_err.color = theme.danger;
         let failed = self.last_status.is_some_and(|c| c != 0);
-        let mut st_leader = ui::styled(TERM_SIZE, 700, if failed { theme.danger } else { pal.accent });
+        let mut st_leader = ui::styled(
+            TERM_SIZE,
+            700,
+            if failed { theme.danger } else { pal.accent },
+        );
         st_leader.line_height = TERM_LH as f32;
 
         // Terminal surface — always the darker token.
@@ -980,12 +1357,7 @@ impl AppState for TerminalApp {
             let prefix_w = text::label(prefix, st, None)
                 .map(|p| p.width() as i32)
                 .unwrap_or(0);
-            let cur = Rect::new(
-                text_x + prefix_w,
-                text_y + 3,
-                cell_w_for(),
-                TERM_LH - 6,
-            );
+            let cur = Rect::new(text_x + prefix_w, text_y + 3, cell_w_for(), TERM_LH - 6);
             if self.osk_active {
                 if self.cursor_on {
                     canvas.fill_rounded_rect(cur, 4.0, pal.accent);
@@ -1032,8 +1404,7 @@ impl AppState for TerminalApp {
                     pressed,
                 );
             } else {
-                let primary =
-                    matches!(kd.act, Act::Run) || (kd.act == Act::Ctrl && self.ctrl);
+                let primary = matches!(kd.act, Act::Run) || (kd.act == Act::Ctrl && self.ctrl);
                 ui::draw_pill_button(canvas, theme, *r, kd.label, primary, pressed);
             }
         }
@@ -1041,6 +1412,23 @@ impl AppState for TerminalApp {
         canvas.fill_rect(Rect::new(w - m, lay.keys_row.y, m, KEY_H), theme.bg);
 
         self.geom = Some(lay);
+        self.sync_accessibility_focus();
+        if self.keyboard_focus_visible {
+            if let Some(bounds) = self.focus_bounds() {
+                let color = theme.accent;
+                let stroke = 3;
+                canvas.fill_rect(Rect::new(bounds.x, bounds.y, bounds.w, stroke), color);
+                canvas.fill_rect(
+                    Rect::new(bounds.x, bounds.bottom() - stroke, bounds.w, stroke),
+                    color,
+                );
+                canvas.fill_rect(Rect::new(bounds.x, bounds.y, stroke, bounds.h), color);
+                canvas.fill_rect(
+                    Rect::new(bounds.right() - stroke, bounds.y, stroke, bounds.h),
+                    color,
+                );
+            }
+        }
     }
 }
 
@@ -1121,6 +1509,21 @@ mod tests {
         assert!(h.ime_active());
     }
 
+    #[test]
+    fn touch_cancel_clears_transient_controls_without_toggling_ime() {
+        let mut h = rabbiz_app_kit::TestHarness::new(TerminalApp::new());
+        let mut c = Canvas::new(Size::new(720, 1600));
+        let theme = *h.theme();
+        h.state_mut().render(&mut c, &theme);
+        let pos = h.state().geom.as_ref().unwrap().log.center();
+
+        h.send(AppEvent::TouchDown { id: 0, pos });
+        assert!(h.state().log_tap.is_some());
+        assert!(h.cancel_touch(0).is_some());
+        assert_eq!(h.state().log_tap, None);
+        assert!(!h.ime_active(), "cancelled log tap must not toggle the IME");
+    }
+
     /// Drives the app through its main states and saves evidence PNGs to
     /// `/tmp/rabbiz-shots/terminal-<tag>-<state>.png` (`tag` from `SHOT_TAG`,
     /// default "shot"). Run with SHOT_TAG=before / SHOT_TAG=after around UI
@@ -1159,8 +1562,11 @@ mod tests {
         shot!("ran");
 
         // Long scrollback -> scroll up: scrollbar + jump pill show.
-        h.state_mut()
-            .push_lines((0..80).map(|i| format!("line {i:03} lorem ipsum dolor")).collect());
+        h.state_mut().push_lines(
+            (0..80)
+                .map(|i| format!("line {i:03} lorem ipsum dolor"))
+                .collect(),
+        );
         let _ = h.render(); // refresh geom/bounds with the new content
         let half = h.state().sv.max_offset() * 0.5;
         h.state_mut().sv.scroll_to(half);
@@ -1183,5 +1589,82 @@ mod tests {
         h.tap(jr.center());
         assert!(h.state().at_bottom());
         shot!("bottom");
+    }
+}
+
+#[cfg(test)]
+mod semantic_back_regression_tests {
+    use super::*;
+    use rabbiz_app_kit::TestHarness;
+
+    #[test]
+    fn back_drops_ctrl_hides_osk_then_minimizes_preserving_input() {
+        let mut h = TestHarness::new(TerminalApp::new());
+        h.state_mut().edit.insert_str("echo keep");
+        h.state_mut().ctrl = true;
+        h.state_mut().osk_active = true;
+
+        h.back();
+        assert!(!h.state().ctrl);
+        assert!(h.state().osk_active);
+        assert!(!h.minimize_requested());
+
+        h.back();
+        assert!(!h.state().osk_active);
+        assert!(!h.minimize_requested());
+
+        h.back();
+        assert!(h.minimize_requested());
+        assert!(!h.quit_requested());
+        assert_eq!(h.state().edit.as_str(), "echo keep");
+    }
+}
+
+#[cfg(test)]
+mod accessibility_tests {
+    use super::*;
+    use rabbiz_app_kit::{AccessibleActionRequest, TestHarness};
+
+    #[test]
+    fn snapshot_exposes_output_command_field_run_and_quick_actions() {
+        let mut h = TestHarness::new(TerminalApp::new());
+        let _ = h.render();
+        let tree = h.accessibility_snapshot().unwrap();
+        assert_eq!(tree.validate(), Ok(()));
+        assert!(tree.nodes.iter().any(|node| node.name == "Terminal output"));
+        assert!(tree.nodes.iter().any(|node| node.name == "Command input"));
+        assert!(tree.nodes.iter().any(|node| node.name == "Run command"));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|node| node.name == "Move cursor left"));
+    }
+
+    #[test]
+    fn set_value_updates_command_field_without_running_it() {
+        let mut h = TestHarness::new(TerminalApp::new());
+        let _ = h.render();
+        let frame = h.state_mut().handle_accessibility_request(
+            AccessibleActionRequest {
+                target_node: A11Y_PROMPT,
+                action: AccessibleAction::SetValue,
+                value: Some("printf hello\nworld".into()),
+            },
+            &TextInputCtl::default(),
+        );
+        assert!(frame.dirty);
+        assert_eq!(h.state().edit.as_str(), "printf hello world");
+        assert!(h.state().lines.is_empty());
+    }
+
+    #[test]
+    fn tab_traverses_to_command_field_then_run_without_executing() {
+        let mut h = TestHarness::new(TerminalApp::new());
+        let _ = h.render();
+        h.key(0xff09, None);
+        assert_eq!(h.state().focus_order.focused(), Some(A11Y_PROMPT));
+        h.key(0xff09, None);
+        assert_eq!(h.state().focus_order.focused(), Some(A11Y_RUN));
+        assert!(h.state().lines.is_empty());
     }
 }

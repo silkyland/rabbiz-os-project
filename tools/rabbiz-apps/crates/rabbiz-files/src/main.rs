@@ -26,7 +26,11 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use de_api::Rect;
-use rabbiz_app_kit::{AppEvent, AppFrame, AppState, Canvas, TextInputCtl, Theme};
+use rabbiz_app_kit::{
+    ui as kit_ui, AccessibilitySnapshot, AccessibleAction, AccessibleActionRequest, AccessibleNode,
+    AccessibleRole, AccessibleState, AppEvent, AppFrame, AppState, Canvas, FocusOrder,
+    TextInputCtl, Theme,
+};
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose;
 
 use gestures::Tracker;
@@ -205,6 +209,10 @@ pub(crate) struct FilesApp {
     pub(crate) crumbs: Vec<(String, Rect)>,
     /// Jump target per crumb (parallel to `crumbs`).
     pub(crate) crumb_targets: Vec<PathBuf>,
+    /// Semantic Back reached the filesystem root; consumed once by the runtime.
+    pub(crate) minimize_pending: bool,
+    focus_order: FocusOrder,
+    keyboard_focus_visible: bool,
 }
 
 impl FilesApp {
@@ -253,6 +261,9 @@ impl FilesApp {
             hits: Vec::new(),
             crumbs: Vec::new(),
             crumb_targets: Vec::new(),
+            minimize_pending: false,
+            focus_order: FocusOrder::default(),
+            keyboard_focus_visible: false,
         };
         app.reload();
         // A `%f` file-arg lands via `navigate` so Back returns to $HOME.
@@ -641,6 +652,383 @@ fn open_external(path: &Path) -> bool {
     false
 }
 
+const A11Y_FILES_ROOT: u64 = 1;
+const A11Y_FILES_LIST: u64 = 2;
+const A11Y_FILES_DIALOG: u64 = 3;
+
+fn files_accessible_node(
+    id: u64,
+    parent: Option<u64>,
+    role: AccessibleRole,
+    name: impl Into<String>,
+    value: Option<String>,
+    bounds: Rect,
+    focused: bool,
+    actions: Vec<AccessibleAction>,
+) -> AccessibleNode {
+    AccessibleNode {
+        id,
+        parent,
+        role,
+        name: name.into(),
+        value,
+        bounds,
+        state: AccessibleState {
+            enabled: true,
+            focused,
+            ..AccessibleState::default()
+        },
+        actions,
+    }
+}
+
+fn files_hit_id(hit: &Hit) -> u64 {
+    stable_files_id(0x1000_0000_0000_0000, &format!("{hit:?}"))
+}
+
+fn files_item_id(path: &Path) -> u64 {
+    stable_files_id(0x2000_0000_0000_0000, &path.to_string_lossy())
+}
+
+fn stable_files_id(prefix: u64, value: &str) -> u64 {
+    let hash = value.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    prefix | (hash & 0x0fff_ffff_ffff_ffff)
+}
+
+impl FilesApp {
+    fn semantic_snapshot(&self) -> Option<AccessibilitySnapshot> {
+        let mut nodes = vec![files_accessible_node(
+            A11Y_FILES_ROOT,
+            None,
+            AccessibleRole::Window,
+            "Files",
+            None,
+            Rect::new(0, 0, self.cur_w.max(1), self.cur_h.max(1)),
+            false,
+            vec![],
+        )];
+        let modal = self.dialog.is_some();
+        if modal {
+            let dialog_name = match self.dialog.as_ref()? {
+                Dialog::NewFolder => "Create folder".to_string(),
+                Dialog::Rename(path) => format!("Rename {}", path.file_name()?.to_string_lossy()),
+                Dialog::Delete { items, .. } => format!("Delete {items} selected items?"),
+                Dialog::Details(path) => {
+                    format!("Details for {}", path.file_name()?.to_string_lossy())
+                }
+            };
+            nodes.push(files_accessible_node(
+                A11Y_FILES_DIALOG,
+                Some(A11Y_FILES_ROOT),
+                AccessibleRole::Dialog,
+                dialog_name,
+                None,
+                Rect::new(24, 120, (self.cur_w - 48).max(1), 560),
+                false,
+                vec![],
+            ));
+        } else {
+            nodes.push(files_accessible_node(
+                A11Y_FILES_LIST,
+                Some(A11Y_FILES_ROOT),
+                AccessibleRole::List,
+                "Current folder",
+                Some(format!("{} items", self.items.len())),
+                Rect::new(0, self.view_top, self.cur_w.max(1), self.view_h.max(1)),
+                false,
+                vec![],
+            ));
+            for (idx, item) in self.items.iter().enumerate() {
+                let (name, path, kind) = match item {
+                    Item::Parent => (
+                        "Parent folder".to_string(),
+                        self.cwd.parent().map(Path::to_path_buf),
+                        "Folder",
+                    ),
+                    Item::Ent(entry_idx) => {
+                        let entry = self.vis.get(*entry_idx)?;
+                        (
+                            entry.name.clone(),
+                            Some(entry.path.clone()),
+                            if entry.is_dir { "Folder" } else { "File" },
+                        )
+                    }
+                };
+                let Some(path) = path else { continue };
+                let y = if self.grid {
+                    lay::cell_y(idx, self.scroll)
+                } else {
+                    lay::row_y(idx, self.scroll)
+                } as i32
+                    + self.view_top;
+                let bounds = if self.grid {
+                    Rect::new(
+                        lay::cell_x(idx, self.cur_w),
+                        y,
+                        lay::cell_w(self.cur_w),
+                        lay::CELL_H,
+                    )
+                } else {
+                    Rect::new(lay::PAD, y, (self.cur_w - lay::PAD * 2).max(1), lay::ROW_H)
+                };
+                let node_id = files_item_id(&path);
+                nodes.push(files_accessible_node(
+                    node_id,
+                    Some(A11Y_FILES_LIST),
+                    AccessibleRole::ListItem,
+                    name,
+                    Some(kind.to_string()),
+                    bounds,
+                    self.focus_order.focused() == Some(node_id),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ));
+            }
+        }
+
+        for (rect, hit) in &self.hits {
+            let allowed = if modal {
+                matches!(hit, Hit::DlgOk | Hit::DlgCancel | Hit::DlgField)
+            } else if self.menu_open {
+                matches!(hit, Hit::SortBtn | Hit::MenuSort(_) | Hit::MenuHidden)
+            } else {
+                !matches!(
+                    hit,
+                    Hit::DlgOk
+                        | Hit::DlgCancel
+                        | Hit::DlgField
+                        | Hit::MenuSort(_)
+                        | Hit::MenuHidden
+                )
+            };
+            if !allowed {
+                continue;
+            }
+            let (role, label, mut actions) = match hit {
+                Hit::SearchField => (
+                    AccessibleRole::TextField,
+                    "Search files".to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::SetValue],
+                ),
+                Hit::DlgField => (
+                    AccessibleRole::TextField,
+                    "Folder or file name".to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::SetValue],
+                ),
+                Hit::MenuHidden => (
+                    AccessibleRole::Checkbox,
+                    "Show hidden files".to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::Toggle],
+                ),
+                Hit::SearchBtn => (
+                    AccessibleRole::Button,
+                    if self.search_open {
+                        "Close search"
+                    } else {
+                        "Search files"
+                    }
+                    .to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::SearchClear => (
+                    AccessibleRole::Button,
+                    "Clear search".to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::Back => (
+                    AccessibleRole::Button,
+                    "Back to previous folder".to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::Home => (
+                    AccessibleRole::Button,
+                    "Go to home folder".to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::Crumb(i) => (
+                    AccessibleRole::Button,
+                    format!("Open path segment {}", i + 1),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::SortBtn => (
+                    AccessibleRole::Button,
+                    "Sort options".to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::ViewBtn => (
+                    AccessibleRole::Button,
+                    if self.grid {
+                        "Switch to list view"
+                    } else {
+                        "Switch to grid view"
+                    }
+                    .to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::Fab => (
+                    AccessibleRole::Button,
+                    "Create new folder".to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::Sel(action) => (
+                    AccessibleRole::Button,
+                    format!(
+                        "{} selected items",
+                        match action {
+                            SelAct::Open => "Open",
+                            SelAct::Rename => "Rename",
+                            SelAct::Copy => "Copy",
+                            SelAct::Move => "Move",
+                            SelAct::Delete => "Delete",
+                            SelAct::Info => "Show information for",
+                            SelAct::Done => "Finish selecting",
+                        }
+                    ),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::Paste => (
+                    AccessibleRole::Button,
+                    "Paste items here".to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::PickerCancel => (
+                    AccessibleRole::Button,
+                    "Cancel folder selection".to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::MenuSort(key) => (
+                    AccessibleRole::Button,
+                    format!("Sort by {}", key.label()),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::DlgOk => (
+                    AccessibleRole::Button,
+                    if matches!(self.dialog, Some(Dialog::Delete { .. })) {
+                        "Confirm delete"
+                    } else {
+                        "Confirm"
+                    }
+                    .to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::DlgCancel => (
+                    AccessibleRole::Button,
+                    "Cancel".to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                Hit::Retry => (
+                    AccessibleRole::Button,
+                    "Retry loading folder".to_string(),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+            };
+            if matches!(hit, Hit::MenuHidden) {
+                actions.push(AccessibleAction::Activate);
+            }
+            let id = files_hit_id(hit);
+            let value = match hit {
+                Hit::SearchField => Some(self.search.s.clone()),
+                Hit::DlgField => Some(self.text.s.clone()),
+                _ => None,
+            };
+            nodes.push(files_accessible_node(
+                id,
+                Some(if modal {
+                    A11Y_FILES_DIALOG
+                } else {
+                    A11Y_FILES_ROOT
+                }),
+                role,
+                label,
+                value,
+                *rect,
+                self.focus_order.focused() == Some(id),
+                actions,
+            ));
+        }
+        let snapshot = AccessibilitySnapshot {
+            root: A11Y_FILES_ROOT,
+            nodes,
+        };
+        snapshot.validate().ok()?;
+        Some(snapshot)
+    }
+
+    fn sync_accessibility_focus(&mut self) {
+        if let Some(snapshot) = self.semantic_snapshot() {
+            self.focus_order.set_ids(snapshot.focusable_ids());
+        }
+    }
+
+    fn move_accessibility_focus(&mut self, reverse: bool, ti: &TextInputCtl) {
+        self.sync_accessibility_focus();
+        if self.keyboard_focus_visible {
+            let _ = self.focus_order.next(reverse);
+        } else if let Some(snapshot) = self.semantic_snapshot() {
+            let ids = snapshot.focusable_ids();
+            let id = if reverse {
+                ids.last().copied()
+            } else {
+                ids.first().copied()
+            };
+            if let Some(id) = id {
+                let _ = self.focus_order.focus(id);
+            }
+        }
+        self.keyboard_focus_visible = true;
+        if let Some(id) = self.focus_order.focused() {
+            self.apply_accessible_focus(id, ti);
+            self.scroll_accessible_into_view(id);
+        }
+    }
+
+    fn apply_accessible_focus(&mut self, id: u64, ti: &TextInputCtl) {
+        if let Some((_, hit)) = self.hits.iter().find(|(_, hit)| files_hit_id(hit) == id) {
+            if matches!(hit, Hit::SearchField | Hit::DlgField) {
+                self.activate_hit(hit.clone(), ti);
+            }
+        }
+    }
+
+    fn scroll_accessible_into_view(&mut self, id: u64) {
+        let Some(node) = self
+            .semantic_snapshot()
+            .and_then(|tree| tree.nodes.into_iter().find(|node| node.id == id))
+        else {
+            return;
+        };
+        if node.parent != Some(A11Y_FILES_LIST) {
+            return;
+        }
+        let top = node.bounds.y - self.view_top;
+        if top < 0 {
+            self.scroll = lay::clamp_scroll(self.scroll + top as f32, self.max_scroll());
+        } else if top + node.bounds.h > self.view_h {
+            self.scroll = lay::clamp_scroll(
+                self.scroll + (top + node.bounds.h - self.view_h) as f32,
+                self.max_scroll(),
+            );
+        }
+    }
+
+    fn activate_accessible(&mut self, id: u64, ti: &TextInputCtl) {
+        if let Some((_, hit)) = self.hits.iter().find(|(_, hit)| files_hit_id(hit) == id) {
+            self.activate_hit(hit.clone(), ti);
+            return;
+        }
+        if let Some((idx, _)) = self.items.iter().enumerate().find(|(_, item)| match item {
+            Item::Parent => self.cwd.parent().is_some_and(|p| files_item_id(p) == id),
+            Item::Ent(i) => self
+                .vis
+                .get(*i)
+                .is_some_and(|entry| files_item_id(&entry.path) == id),
+        }) {
+            self.open_item(idx, ti);
+        }
+    }
+}
+
 impl AppState for FilesApp {
     fn app_id(&self) -> &'static str {
         "rabbiz-files"
@@ -651,6 +1039,18 @@ impl AppState for FilesApp {
 
     fn handle_event(&mut self, event: AppEvent, ti: &TextInputCtl) -> AppFrame {
         match event {
+            AppEvent::Back => {
+                if self.system_back(ti) {
+                    AppFrame {
+                        dirty: true,
+                        animating: false,
+                        quit: false,
+                    }
+                } else {
+                    self.minimize_pending = true;
+                    AppFrame::default()
+                }
+            }
             AppEvent::TouchDown { id, pos } => {
                 self.status = None; // toast dismissed on next touch
                 self.tracker.down(id, pos, std::time::Instant::now());
@@ -690,6 +1090,18 @@ impl AppState for FilesApp {
                     quit: false,
                 }
             }
+            AppEvent::TouchCancel { id, .. } => {
+                self.tracker.cancel(id);
+                self.pressed_hit = None;
+                self.pressed_item = None;
+                self.scroll_anchor = None;
+                self.nav_dx = 0;
+                AppFrame {
+                    dirty: true,
+                    animating: false,
+                    quit: false,
+                }
+            }
             AppEvent::Key { keysym, utf8 } => self.key(keysym, utf8.as_deref(), ti),
             AppEvent::TextCommit(s) => {
                 if let Some(b) = self.focused_buf() {
@@ -719,6 +1131,93 @@ impl AppState for FilesApp {
 
     fn render(&mut self, c: &mut Canvas, t: &Theme) {
         self.render_app(c, t);
+        if self.keyboard_focus_visible {
+            if let Some(id) = self.focus_order.focused() {
+                if let Some(node) = self
+                    .semantic_snapshot()
+                    .and_then(|tree| tree.nodes.into_iter().find(|node| node.id == id))
+                {
+                    kit_ui::stroke_rounded(c, t, node.bounds, 12.0, t.accent, 3);
+                }
+            }
+        }
+    }
+
+    fn accessibility_snapshot(&self) -> Option<AccessibilitySnapshot> {
+        self.semantic_snapshot()
+    }
+
+    fn handle_accessibility_action(
+        &mut self,
+        target_node: u64,
+        action: AccessibleAction,
+        ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.handle_accessibility_request(
+            AccessibleActionRequest {
+                target_node,
+                action,
+                value: None,
+            },
+            ti,
+        )
+    }
+
+    fn handle_accessibility_request(
+        &mut self,
+        request: AccessibleActionRequest,
+        ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.sync_accessibility_focus();
+        let Some(tree) = self.semantic_snapshot() else {
+            return AppFrame::default();
+        };
+        let Some(node) = tree
+            .nodes
+            .iter()
+            .find(|node| node.id == request.target_node)
+        else {
+            return AppFrame::default();
+        };
+        if !node.state.enabled || !node.actions.contains(&request.action) {
+            return AppFrame::default();
+        }
+        match request.action {
+            AccessibleAction::Focus => {
+                let _ = self.focus_order.focus(request.target_node);
+                self.keyboard_focus_visible = true;
+                self.apply_accessible_focus(request.target_node, ti);
+                self.scroll_accessible_into_view(request.target_node);
+            }
+            AccessibleAction::Activate | AccessibleAction::Toggle => {
+                self.activate_accessible(request.target_node, ti)
+            }
+            AccessibleAction::SetValue => {
+                let Some(value) = request.value else {
+                    return AppFrame::default();
+                };
+                if request.target_node == files_hit_id(&Hit::SearchField) {
+                    self.search = TextBuf::new(&value);
+                    self.search_open = true;
+                    self.focus = Focus::Search;
+                    self.needs_sync = true;
+                    ti.activate(ContentPurpose::Normal);
+                    ti.set_surrounding(&self.search.s, self.search.cursor);
+                } else if request.target_node == files_hit_id(&Hit::DlgField) {
+                    self.text = TextBuf::new(&value);
+                    self.focus_dialog(ti);
+                }
+            }
+            _ => return AppFrame::default(),
+        }
+        AppFrame {
+            dirty: true,
+            ..AppFrame::default()
+        }
+    }
+
+    fn take_minimize_request(&mut self) -> bool {
+        std::mem::take(&mut self.minimize_pending)
     }
 }
 
@@ -769,6 +1268,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use de_api::Point;
     use rabbiz_app_kit::TestHarness;
 
     /// Deterministic listing fixture for render-evidence shots.
@@ -781,6 +1281,37 @@ mod tests {
         std::fs::write(d.join("song.mp3"), vec![0u8; 2048]).unwrap();
         std::fs::write(d.join("pic.png"), vec![0u8; 10_000]).unwrap();
         d
+    }
+
+    #[test]
+    fn harness_multi_touch_cancel_all_clears_gesture_state() {
+        let mut h = TestHarness::new(FilesApp::new(None));
+        let cwd = h.state().cwd.clone();
+        h.send(AppEvent::TouchDown {
+            id: 1,
+            pos: Point::new(12, 500),
+        });
+        h.send(AppEvent::TouchDown {
+            id: 2,
+            pos: Point::new(300, 520),
+        });
+        h.send(AppEvent::TouchMove {
+            id: 1,
+            pos: Point::new(120, 505),
+        });
+        h.send(AppEvent::TouchMove {
+            id: 2,
+            pos: Point::new(200, 520),
+        });
+
+        let frames = h.cancel_all_touches();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(h.state().pressed_hit, None);
+        assert_eq!(h.state().pressed_item, None);
+        assert_eq!(h.state().scroll_anchor, None);
+        assert_eq!(h.state().nav_dx, 0);
+        assert_eq!(h.state().cwd, cwd);
+        assert!(!h.state().select_mode);
     }
 
     #[test]
@@ -820,5 +1351,116 @@ mod tests {
         .expect("files-selection.png");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod semantic_back_regression_tests {
+    use super::*;
+    use rabbiz_app_kit::{TestHarness, TextInputCtl};
+
+    #[test]
+    fn accessibility_tree_exposes_folder_list_and_labeled_controls() {
+        let root = std::env::temp_dir().join(format!("rabbiz-files-a11y-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Documents")).unwrap();
+        std::fs::write(root.join("notes.txt"), b"a11y fixture").unwrap();
+        let mut h = TestHarness::new(FilesApp::new(Some(root.clone())));
+        let _ = h.render();
+        let snapshot = h
+            .accessibility_snapshot()
+            .expect("Files accessibility tree");
+        assert_eq!(snapshot.validate(), Ok(()));
+        assert!(snapshot.nodes.iter().any(|node| {
+            node.role == AccessibleRole::ListItem
+                && node.name == "Documents"
+                && node.actions.contains(&AccessibleAction::Activate)
+        }));
+        assert!(snapshot
+            .nodes
+            .iter()
+            .any(|node| node.name == "Create new folder"));
+        let first = snapshot.focusable_ids()[0];
+        h.key(0xff09, None);
+        assert_eq!(h.state().focus_order.focused(), Some(first));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn accessibility_can_open_folder_dialog_and_set_search_text() {
+        let root =
+            std::env::temp_dir().join(format!("rabbiz-files-a11y-actions-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut h = TestHarness::new(FilesApp::new(Some(root.clone())));
+        let _ = h.render();
+
+        let fab = files_hit_id(&Hit::Fab);
+        let ti = TextInputCtl::headless();
+        h.state_mut()
+            .handle_accessibility_action(fab, AccessibleAction::Activate, &ti);
+        let _ = h.render();
+        let dialog_tree = h.accessibility_snapshot().expect("folder dialog tree");
+        assert!(dialog_tree
+            .nodes
+            .iter()
+            .any(|node| node.role == AccessibleRole::Dialog));
+        assert!(dialog_tree
+            .nodes
+            .iter()
+            .any(|node| node.name == "Folder or file name"));
+        assert!(dialog_tree.validate().is_ok());
+        h.state_mut().handle_accessibility_action(
+            files_hit_id(&Hit::DlgCancel),
+            AccessibleAction::Activate,
+            &ti,
+        );
+
+        let _ = h.render();
+        h.state_mut().handle_accessibility_action(
+            files_hit_id(&Hit::SearchBtn),
+            AccessibleAction::Activate,
+            &ti,
+        );
+        let _ = h.render();
+        let search_id = files_hit_id(&Hit::SearchField);
+        h.state_mut()
+            .handle_accessibility_action(search_id, AccessibleAction::Focus, &ti);
+        assert_eq!(h.state().focus, Focus::Search);
+        h.state_mut().handle_accessibility_request(
+            AccessibleActionRequest {
+                target_node: search_id,
+                action: AccessibleAction::SetValue,
+                value: Some("readme".into()),
+            },
+            &ti,
+        );
+        assert_eq!(h.state().search.s, "readme");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn back_closes_selection_uses_history_then_minimizes_at_root() {
+        let mut h = TestHarness::new(FilesApp::new(None));
+        let path = PathBuf::from("/tmp/rabbiz-files-back-selection");
+        h.state_mut().enter_selection(path);
+        h.back();
+        assert!(!h.state().select_mode);
+        assert!(!h.minimize_requested());
+
+        let root = std::env::temp_dir().join(format!("rabbiz-files-back-{}", std::process::id()));
+        let child = root.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        h.state_mut().navigate(root.clone());
+        h.state_mut().navigate(child);
+        h.back();
+        assert_eq!(h.state().cwd, h.state().home);
+        assert!(!h.minimize_requested());
+
+        h.state_mut().cwd = PathBuf::from("/");
+        h.state_mut().hist.clear();
+        h.state_mut().hist_i = 0;
+        h.back();
+        assert!(h.minimize_requested());
+        assert!(!h.quit_requested());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

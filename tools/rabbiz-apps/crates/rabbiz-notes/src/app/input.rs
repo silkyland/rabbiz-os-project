@@ -1,5 +1,6 @@
 use rabbiz_app_kit::widgets::{SearchHit, SearchPill};
 use rabbiz_app_kit::{AppFrame, Point, TextInputCtl};
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose;
 
 use super::{Drag, Focus, Hit, NotesApp, Pending, DRAG_SLOP, TITLE_BODY_GAP};
 
@@ -10,6 +11,9 @@ impl NotesApp {
     pub(super) fn text_commit(&mut self, s: &str, ti: &TextInputCtl) -> bool {
         match self.focus {
             Focus::Editor => {
+                if !self.editor_text_focused {
+                    return false;
+                }
                 self.edit.insert_str(s);
                 self.edit_gen += 1;
                 self.sync_edit();
@@ -30,6 +34,9 @@ impl NotesApp {
     pub(super) fn text_backspace(&mut self, n: usize, ti: &TextInputCtl) -> bool {
         match self.focus {
             Focus::Editor => {
+                if !self.editor_text_focused {
+                    return false;
+                }
                 if self.edit.delete_before(n.max(1)) {
                     self.edit_gen += 1;
                     self.sync_edit();
@@ -65,7 +72,8 @@ impl NotesApp {
             };
         }
         match self.focus {
-            Focus::Editor => self.edit_key(keysym, utf8, true, ti),
+            Focus::Editor if self.editor_text_focused => self.edit_key(keysym, utf8, true, ti),
+            Focus::Editor => false,
             Focus::Search => self.edit_key(keysym, utf8, false, ti),
             Focus::List => false,
         }
@@ -135,6 +143,7 @@ impl NotesApp {
     // -- events ---------------------------------------------------------------
 
     pub(super) fn on_touch_down(&mut self, id: i32, pos: Point, ti: &TextInputCtl) -> AppFrame {
+        self.keyboard_focus_visible = false;
         self.delete_armed = false;
         self.pressed = None;
         let Some(g) = self.geom else {
@@ -147,6 +156,11 @@ impl NotesApp {
                 } else if g.del.contains(pos) {
                     self.pressed = Some(Hit::Delete);
                 } else if g.edit_vp.contains(pos) {
+                    if !self.editor_text_focused {
+                        self.editor_text_focused = true;
+                        ti.activate(ContentPurpose::Normal);
+                        ti.set_surrounding(self.edit.as_str(), self.edit.cursor);
+                    }
                     self.drag = Some(Drag {
                         id,
                         start_y: pos.y,
@@ -235,24 +249,32 @@ impl NotesApp {
         }
         self.drag = None;
         self.pending = Pending::None;
-        match self.pressed.take() {
-            Some(Hit::Back) => self.close_editor(ti),
-            Some(Hit::Delete) => {
-                if self.delete_armed {
-                    self.delete_editing(ti);
-                } else {
-                    self.delete_armed = true;
-                }
+        if let Some(hit) = self.pressed.take() {
+            // Row taps already opened their note through Pending::OpenNote.
+            if !matches!(hit, Hit::Row(_)) {
+                self.activate_control(hit, ti);
             }
-            Some(Hit::New) => self.new_note(ti),
-            Some(Hit::SearchClear) => {
-                self.search.set("");
-                ti.set_surrounding("", 0);
-                self.list_sv.scroll_to(0.0);
-            }
-            _ => {}
         }
         self.frame(true)
+    }
+
+    pub(super) fn on_touch_cancel(&mut self, id: i32) -> AppFrame {
+        let mut cancelled = false;
+        if self.list_touch == Some(id) {
+            self.list_touch = None;
+            self.list_sv.on_touch_cancel();
+            cancelled = true;
+        }
+        if self.drag.is_some_and(|d| d.id == id) {
+            self.drag = None;
+            cancelled = true;
+        }
+        if cancelled || self.pressed.is_some() || self.pending != Pending::None {
+            self.pressed = None;
+            self.pending = Pending::None;
+            cancelled = true;
+        }
+        self.frame(cancelled)
     }
 
     /// Tap-to-position the editor cursor through cosmic-text hit testing.

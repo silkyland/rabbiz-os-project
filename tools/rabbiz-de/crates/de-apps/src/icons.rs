@@ -29,8 +29,14 @@ fn icon_roots() -> Vec<PathBuf> {
         v.push(h.join(".local/share/flatpak/exports/share/icons"));
         v.push(h.join(".icons"));
     }
-    v.push(PathBuf::from("/usr/share/icons"));
-    v.push(PathBuf::from("/usr/local/share/icons"));
+    if let Some(dirs) = std::env::var_os("XDG_DATA_DIRS") {
+        for dir in std::env::split_paths(&dirs) {
+            v.push(dir.join("icons"));
+        }
+    } else {
+        v.push(PathBuf::from("/usr/local/share/icons"));
+        v.push(PathBuf::from("/usr/share/icons"));
+    }
     v.push(PathBuf::from("/var/lib/flatpak/exports/share/icons"));
     v.push(PathBuf::from("/usr/share/pixmaps"));
     v

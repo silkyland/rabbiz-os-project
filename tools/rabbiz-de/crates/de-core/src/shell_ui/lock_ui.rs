@@ -145,6 +145,8 @@ pub(crate) struct LockUi {
     pub(crate) auth_tx: Option<smithay::reexports::calloop::channel::Sender<AuthVerifyResult>>,
     /// Off-thread writer channel for persisting `keyguard.state`.
     state_tx: Option<std::sync::mpsc::Sender<(PathBuf, LockoutState)>>,
+    /// Persistence target; tests set this to `None` to avoid touching user state.
+    lockout_path: Option<PathBuf>,
     /// Optional salted PIN credential loaded from `keyguard.json`.
     pin_cred: Option<PinCredential>,
 }
@@ -157,6 +159,7 @@ impl Drop for LockUi {
 
 impl Default for LockUi {
     fn default() -> Self {
+        let lockout_path = keyguard_state_path();
         Self {
             locked: false,
             unlocking: false,
@@ -177,12 +180,13 @@ impl Default for LockUi {
             bouncer_open: false,
             pin_buf: Vec::new(),
             bouncer_error: None,
-            lockout: keyguard_state_path().map_or_else(LockoutPolicy::new, |p| {
+            lockout: lockout_path.as_ref().map_or_else(LockoutPolicy::new, |p| {
                 load_lockout_policy(&p, now_epoch_secs())
             }),
             verifying: false,
             auth_tx: None,
             state_tx: None,
+            lockout_path,
             pin_cred: load_pin_credential(),
         }
     }
@@ -190,7 +194,7 @@ impl Default for LockUi {
 
 impl LockUi {
     fn persist_lockout_state(&mut self) {
-        let Some(path) = keyguard_state_path() else {
+        let Some(path) = self.lockout_path.clone() else {
             return;
         };
         if self.state_tx.is_none() {
@@ -747,6 +751,13 @@ impl LockUi {
 mod tests {
     use super::*;
 
+    fn fresh_lock_ui() -> LockUi {
+        let mut lock = LockUi::default();
+        lock.lockout = LockoutPolicy::new();
+        lock.lockout_path = None;
+        lock
+    }
+
     fn find_bouncer_target(size: Size, target: BouncerHit) -> Point {
         let dummy = Pixels::empty(Size::new(0, 0));
         let model = BouncerModel {
@@ -771,7 +782,7 @@ mod tests {
 
     #[test]
     fn short_drag_springs_back_long_drag_unlocks() {
-        let mut l = LockUi::default();
+        let mut l = fresh_lock_ui();
         let clock = AnimationClock::new();
         let size = Size::new(720, 1600);
         l.open();
@@ -794,7 +805,7 @@ mod tests {
 
     #[test]
     fn committed_unlock_cannot_be_pulled_back_down() {
-        let mut l = LockUi::default();
+        let mut l = fresh_lock_ui();
         let clock = AnimationClock::new();
         let size = Size::new(720, 1600);
         l.open();
@@ -814,7 +825,7 @@ mod tests {
 
     #[test]
     fn swipe_mode_unlocks_immediately_without_bouncer() {
-        let mut l = LockUi::default();
+        let mut l = fresh_lock_ui();
         l.pin_cred = Some(
             PinCredential::create_with_params("1234", [0x22_u8; 16], 1024, 1, 1)
                 .expect("create_with_params"),
@@ -838,7 +849,7 @@ mod tests {
     #[test]
     fn pin_mode_requires_bouncer_wrong_right_and_cancel() {
         let size = Size::new(720, 1600);
-        let mut l = LockUi::default();
+        let mut l = fresh_lock_ui();
         l.pin_cred = Some(
             PinCredential::create_with_params("1234", [0x42_u8; 16], 1024, 1, 1)
                 .expect("create_with_params"),
@@ -952,7 +963,7 @@ mod tests {
 
     #[test]
     fn pin_mode_with_missing_credential_stays_locked_with_recovery_error() {
-        let mut l = LockUi::default();
+        let mut l = fresh_lock_ui();
         l.pin_cred = None;
         assert!(l.requires_pin("pin"));
         assert!(l.requires_pin("passphrase"));
@@ -974,7 +985,7 @@ mod tests {
     fn pin_verify_runs_off_thread_and_ignores_taps_while_in_flight() {
         let size = Size::new(720, 1600);
         let (tx, _rx) = smithay::reexports::calloop::channel::channel();
-        let mut l = LockUi::default();
+        let mut l = fresh_lock_ui();
         l.auth_tx = Some(tx);
         l.pin_cred = Some(
             PinCredential::create_with_params("1234", [0x33_u8; 16], 1024, 1, 1)

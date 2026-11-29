@@ -48,7 +48,12 @@ impl PreviewCache {
         let decode = self.decode;
         let (tx, rx) = mpsc::sync_channel(1);
         let worker = std::thread::Builder::new().name("rabbiz-preview".into());
-        if worker.spawn(move || { let _ = tx.send(decode(&source)); }).is_ok() {
+        if worker
+            .spawn(move || {
+                let _ = tx.send(decode(&source));
+            })
+            .is_ok()
+        {
             self.pending = Some((path.to_owned(), rx));
         }
     }

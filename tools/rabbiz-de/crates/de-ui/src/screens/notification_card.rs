@@ -66,7 +66,11 @@ pub fn paint(canvas: &mut Canvas, rect: Rect, ink: &Ink, c: &CardContent<'_>) {
         canvas.blit_scaled(px, badge, 1.0);
     } else {
         canvas.fill_rounded_rect(badge, 999.0, ink.badge_fill);
-        let initial: String = c.app.chars().next().map_or_else(String::new, |ch| ch.to_uppercase().collect());
+        let initial: String = c
+            .app
+            .chars()
+            .next()
+            .map_or_else(String::new, |ch| ch.to_uppercase().collect());
         chrome::draw_ink_centered(
             canvas,
             &initial,
@@ -116,12 +120,18 @@ pub fn paint(canvas: &mut Canvas, rect: Rect, ink: &Ink, c: &CardContent<'_>) {
         1,
     ) {
         let (w, h) = (px.width() as i32, px.height() as i32);
-        canvas.blit(&Pixels::new(Size::new(w, h), px.data().to_vec()), Point::new(tx, y));
+        canvas.blit(
+            &Pixels::new(Size::new(w, h), px.data().to_vec()),
+            Point::new(tx, y),
+        );
     }
     if !c.body.is_empty() {
         if let Some(px) = text::label_clamped(c.body, style::label(ink.body), tw, 2) {
             let (w, h) = (px.width() as i32, px.height() as i32);
-            canvas.blit(&Pixels::new(Size::new(w, h), px.data().to_vec()), Point::new(tx, y + 40));
+            canvas.blit(
+                &Pixels::new(Size::new(w, h), px.data().to_vec()),
+                Point::new(tx, y + 40),
+            );
         }
     }
 }

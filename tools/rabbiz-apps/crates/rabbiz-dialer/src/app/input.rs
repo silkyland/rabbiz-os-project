@@ -388,7 +388,12 @@ impl DialerApp {
     }
 
     fn favorites_hit(&self, w: i32, h: i32, pos: Point) -> Option<Hit> {
-        let vp = Rect::new(0, self.content_top(), w, self.content_bottom(w, h) - self.content_top());
+        let vp = Rect::new(
+            0,
+            self.content_top(),
+            w,
+            self.content_bottom(w, h) - self.content_top(),
+        );
         if !vp.contains(pos) {
             return None;
         }

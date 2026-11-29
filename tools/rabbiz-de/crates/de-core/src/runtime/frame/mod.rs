@@ -46,6 +46,8 @@ pub struct Run {
     last_morph_frame: Option<(Phase, Instant)>,
     last_panel_frame: Option<Instant>,
     vblank_pending: bool,
+    accessibility: Option<accesskit_unix::Adapter>,
+    accessibility_tree: std::sync::Arc<std::sync::Mutex<Option<accesskit::TreeUpdate>>>,
 }
 
 impl Run {
@@ -86,6 +88,8 @@ impl Run {
             last_morph_frame: None,
             last_panel_frame: None,
             vblank_pending: false,
+            accessibility: None,
+            accessibility_tree: std::sync::Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -127,6 +131,36 @@ impl Run {
         self.de.advance_recents_fade(t0);
         self.de.advance_nav_recents_drag(t0);
         self.de.advance_nav_bar(t0);
+        let app_status_bar_visible = crate::composite::should_show_app_status_bar(
+            matches!(self.de.foreground, crate::state::Foreground::App),
+            self.de.space.elements().next().is_some(),
+            self.de.morph.is_some(),
+            self.de.immersive,
+        );
+        if app_status_bar_visible {
+            let status = self.de.shell_meta().0;
+            let size = de_api::Size::new(self.de.output.width as i32, de_ui::chrome::STATUS_H);
+            let cache_matches =
+                self.de
+                    .app_status_cache
+                    .as_ref()
+                    .is_some_and(|(cached_status, cached_theme)| {
+                        cached_status == &status
+                            && cached_theme == &self.de.theme
+                            && self
+                                .de
+                                .app_status_px
+                                .as_ref()
+                                .is_some_and(|px| px.size == size)
+                    });
+            if !cache_matches {
+                let mut canvas = de_paint::Canvas::filled(size, self.de.theme.bg);
+                de_ui::chrome::status_bar(&mut canvas, &self.de.theme, &status);
+                self.de.app_status_px = Some(canvas.into_pixels());
+                self.de.app_status_tex = None;
+                self.de.app_status_cache = Some((status, self.de.theme));
+            }
+        }
         if self.de.foreground == crate::state::Foreground::Shell
             && self.de.nav.current == de_ui::nav::Screen::Drawer
             && !self.de.navigation.drawer_dragging
@@ -203,6 +237,7 @@ impl Run {
         self.de.advance_panel(t0);
         self.de.power.advance(t0);
         self.de.advance_lock(t0);
+        self.sync_accessibility();
         // Panel off: the whole raster/render path is skipped — timers and
         // wake sources keep running on the 500 ms poll.
         if self.de.sleeping() {
@@ -282,6 +317,8 @@ impl Run {
             space,
             shell_tex,
             shell_px,
+            app_status_tex,
+            app_status_px,
             gesture_bar,
             theme,
             output,
@@ -290,6 +327,7 @@ impl Run {
             primary_composite,
             direct_scanout,
             foreground,
+            immersive,
             morph,
             home_ui,
             panels,
@@ -312,6 +350,9 @@ impl Run {
             space,
             shell_tex,
             shell_px,
+            app_status_tex,
+            app_status_px,
+            app_status_bar_visible,
             gesture_bar,
             theme,
             output,
@@ -320,6 +361,7 @@ impl Run {
             primary_composite,
             direct_scanout,
             foreground: *foreground,
+            immersive: *immersive,
             morph,
             home: home_ui,
             panel: panels,
@@ -385,6 +427,19 @@ impl Run {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn sync_accessibility(&mut self) {
+        let tree = crate::runtime::accessibility::shell_tree(&self.de);
+        if let Ok(mut current) = self.accessibility_tree.lock() {
+            *current = Some(tree.clone());
+        }
+        if let Some(adapter) = self.accessibility.as_mut() {
+            adapter.update_window_focus_state(
+                self.de.foreground == crate::state::Foreground::Shell && !self.de.locked(),
+            );
+            adapter.update_if_active(|| tree);
+        }
     }
 
     pub(super) fn motion_wake_at(&self) -> Option<Instant> {

@@ -26,6 +26,8 @@ pub(crate) struct ClockApp {
     pub(crate) tab: Tab,
     pub(crate) view: (i32, i32),
     pub(crate) pressed: Option<u32>,
+    press: rabbiz_app_kit::PressController,
+    focus_order: rabbiz_app_kit::FocusOrder,
     pub(crate) tab_anim: Option<TabAnim>,
 
     // stopwatch
@@ -48,6 +50,8 @@ pub(crate) struct ClockApp {
     pub(crate) draft_minute: i32,
     pub(crate) alert: Option<Alert>,
     last_min_key: i64,
+    /// Semantic Back reached the app root; consumed once by the runtime.
+    minimize_pending: bool,
 }
 
 impl ClockApp {
@@ -57,6 +61,8 @@ impl ClockApp {
             tab: Tab::Clock,
             view: (720, 1600),
             pressed: None,
+            press: rabbiz_app_kit::PressController::default(),
+            focus_order: rabbiz_app_kit::FocusOrder::default(),
             tab_anim: None,
             sw_running: false,
             sw_elapsed: Duration::ZERO,
@@ -73,6 +79,7 @@ impl ClockApp {
             draft_minute: 0,
             alert: None,
             last_min_key: -1,
+            minimize_pending: false,
         }
     }
 
@@ -351,27 +358,132 @@ impl AppState for ClockApp {
             || self.alert.is_some()
             || self.tab == Tab::Clock;
         match event {
-            AppEvent::TouchDown { pos, .. } => {
-                self.pressed = controls.iter().find(|c| c.r.contains(pos)).map(|c| c.id);
+            AppEvent::Back => {
+                // A ringing alarm is a safety surface: Back must not silence or
+                // dismiss it implicitly. Consume the key as a no-op; only the
+                // explicit Stop/Snooze controls may end the alert.
+                let consumed = if self.alert.is_some() {
+                    true
+                } else if self.adding {
+                    self.adding = false;
+                    true
+                } else {
+                    false
+                };
+                if !consumed {
+                    self.minimize_pending = true;
+                }
+                AppFrame {
+                    dirty: consumed,
+                    animating,
+                    quit: false,
+                }
+            }
+            AppEvent::TouchDown { id, pos } => {
+                let control = controls
+                    .iter()
+                    .find(|c| c.hit_rect().contains(pos))
+                    .map(|c| c.id);
+                self.pressed = self.press.begin(id, control);
                 AppFrame {
                     dirty: true,
                     animating,
                     quit: false,
                 }
             }
-            AppEvent::TouchUp { pos, .. } => {
-                let hit = controls
-                    .iter()
-                    .find(|c| c.r.contains(pos) && Some(c.id) == self.pressed)
-                    .map(|c| c.id);
-                self.pressed = None;
-                if let Some(id) = hit {
-                    self.dispatch(id);
+            AppEvent::TouchMove { id, pos } => {
+                if self.press.tracks_touch(id) {
+                    let hit_rect = self.press.tracked_control().and_then(|control_id| {
+                        controls
+                            .iter()
+                            .find(|c| c.id == control_id)
+                            .map(|c| c.hit_rect())
+                    });
+                    self.pressed = hit_rect
+                        .map(|rect| self.press.move_to(id, pos, rect))
+                        .unwrap_or(None);
                 }
                 AppFrame {
                     dirty: true,
                     animating,
                     quit: false,
+                }
+            }
+            AppEvent::TouchUp { id, pos } => {
+                let hit = if self.press.tracks_touch(id) {
+                    let hit_rect = self.press.tracked_control().and_then(|control_id| {
+                        controls
+                            .iter()
+                            .find(|c| c.id == control_id)
+                            .map(|c| c.hit_rect())
+                    });
+                    let hit = hit_rect.and_then(|rect| self.press.release(id, pos, rect));
+                    self.pressed = None;
+                    hit
+                } else {
+                    None
+                };
+                if let Some(control_id) = hit {
+                    self.dispatch(control_id);
+                }
+                AppFrame {
+                    dirty: true,
+                    animating,
+                    quit: false,
+                }
+            }
+            AppEvent::TouchCancel { id, .. } => {
+                if self.press.cancel(id) {
+                    self.pressed = None;
+                }
+                AppFrame {
+                    dirty: true,
+                    animating,
+                    quit: false,
+                }
+            }
+            AppEvent::Key { keysym, .. } if matches!(keysym, 0xff09 | 0xfe20) => {
+                let reverse = keysym == 0xfe20; // ISO_Left_Tab (Shift+Tab)
+                let old_focus = self.focus_order.focused();
+                if let Some(tree) = self.accessibility_snapshot() {
+                    let ids = tree.focusable_ids();
+                    self.focus_order.set_ids(ids.clone());
+                    if old_focus.is_some() && self.focus_order.focused() == old_focus {
+                        let _ = self.focus_order.next(reverse);
+                    } else if reverse {
+                        if let Some(last) = ids.last() {
+                            let _ = self.focus_order.focus(*last);
+                        }
+                    }
+                }
+                AppFrame {
+                    dirty: true,
+                    animating,
+                    quit: false,
+                }
+            }
+            AppEvent::Key { keysym, .. } if matches!(keysym, 0xff0d | 0xff8d) => {
+                if let Some(tree) = self.accessibility_snapshot() {
+                    self.focus_order.set_ids(tree.focusable_ids());
+                }
+                let control = self
+                    .focus_order
+                    .focused()
+                    .and_then(|node| node.checked_sub(1000))
+                    .and_then(|id| u32::try_from(id).ok());
+                if let Some(control) = control {
+                    self.dispatch(control);
+                    AppFrame {
+                        dirty: true,
+                        animating,
+                        quit: false,
+                    }
+                } else {
+                    AppFrame {
+                        dirty: false,
+                        animating,
+                        quit: false,
+                    }
                 }
             }
             AppEvent::Tick(_dt) => {
@@ -416,6 +528,148 @@ impl AppState for ClockApp {
     fn render(&mut self, canvas: &mut Canvas, theme: &Theme) {
         ui::render(self, canvas, theme);
     }
+
+    fn accessibility_snapshot(&self) -> Option<rabbiz_app_kit::AccessibilitySnapshot> {
+        use rabbiz_app_kit::{
+            AccessibilitySnapshot, AccessibleAction as Action, AccessibleNode as Node,
+            AccessibleRole as Role, AccessibleState as State,
+        };
+
+        let (w, h) = self.view;
+        let root_id = 1;
+        let mut nodes = vec![Node {
+            id: root_id,
+            parent: None,
+            role: Role::Window,
+            name: self.title().into(),
+            value: None,
+            bounds: rabbiz_app_kit::Rect::new(0, 0, w, h),
+            state: State::default(),
+            actions: vec![],
+        }];
+        for control in ui::controls(self, w, h) {
+            let (role, name, selected, checked, actions) = match &control.kind {
+                ui::Kind::Tab(index) => (
+                    Role::Tab,
+                    model::TAB_LABELS[*index].to_string(),
+                    self.tab.index() == *index,
+                    None,
+                    vec![Action::Focus, Action::Activate],
+                ),
+                ui::Kind::Pill { label, .. } => (
+                    Role::Button,
+                    label.clone(),
+                    false,
+                    None,
+                    vec![Action::Focus, Action::Activate],
+                ),
+                ui::Kind::Switch { on } => (
+                    Role::Checkbox,
+                    control
+                        .id
+                        .checked_sub(300)
+                        .and_then(|row| self.sorted_alarms().get((row / 2) as usize).copied())
+                        .map(|alarm| format!("Alarm {:02}:{:02} enabled", alarm.hour, alarm.minute))
+                        .unwrap_or_else(|| "Alarm enabled".to_string()),
+                    false,
+                    Some(*on),
+                    vec![Action::Focus, Action::Toggle],
+                ),
+                ui::Kind::Stepper { dh, dm } => {
+                    let unit = if *dh != 0 { "hour" } else { "minute" };
+                    let direction = if *dh + *dm < 0 {
+                        "Decrease"
+                    } else {
+                        "Increase"
+                    };
+                    (
+                        Role::Button,
+                        format!("{direction} {unit}"),
+                        false,
+                        None,
+                        vec![Action::Focus, Action::Activate],
+                    )
+                }
+            };
+            nodes.push(Node {
+                id: 1000 + u64::from(control.id),
+                parent: Some(root_id),
+                role,
+                name,
+                value: None,
+                bounds: control.hit_rect(),
+                state: State {
+                    enabled: true,
+                    selected,
+                    checked,
+                    focused: self.focus_order.focused() == Some(1000 + u64::from(control.id)),
+                    ..State::default()
+                },
+                actions,
+            });
+        }
+        Some(AccessibilitySnapshot {
+            root: root_id,
+            nodes,
+        })
+    }
+
+    fn handle_accessibility_action(
+        &mut self,
+        target_node: u64,
+        action: rabbiz_app_kit::AccessibleAction,
+        _ti: &TextInputCtl,
+    ) -> AppFrame {
+        let animating = self.sw_running
+            || self.tm_running
+            || self.tab_anim_active()
+            || self.alert.is_some()
+            || self.tab == Tab::Clock;
+        let Some(tree) = self.accessibility_snapshot() else {
+            return AppFrame::default();
+        };
+        let Some(node) = tree.nodes.iter().find(|node| {
+            node.id == target_node && node.state.enabled && !node.actions.is_empty()
+        }) else {
+            return AppFrame::default();
+        };
+        let action_supported = node.actions.contains(&action)
+            || (action == rabbiz_app_kit::AccessibleAction::Activate
+                && node
+                    .actions
+                    .contains(&rabbiz_app_kit::AccessibleAction::Toggle));
+        match action {
+            rabbiz_app_kit::AccessibleAction::Focus => {
+                self.focus_order.set_ids(tree.focusable_ids());
+                let _ = self.focus_order.focus(target_node);
+            }
+            rabbiz_app_kit::AccessibleAction::Activate
+            | rabbiz_app_kit::AccessibleAction::Toggle
+            | rabbiz_app_kit::AccessibleAction::Increment
+            | rabbiz_app_kit::AccessibleAction::Decrement
+            | rabbiz_app_kit::AccessibleAction::Dismiss
+                if action_supported =>
+            {
+                if let Some(control_id) = target_node
+                    .checked_sub(1000)
+                    .and_then(|id| u32::try_from(id).ok())
+                {
+                    self.dispatch(control_id);
+                }
+            }
+            rabbiz_app_kit::AccessibleAction::SetValue => {}
+            _ => {}
+        }
+        AppFrame {
+            dirty: true,
+            animating,
+            quit: false,
+        }
+    }
+
+    fn take_minimize_request(&mut self) -> bool {
+        std::mem::take(&mut self.minimize_pending)
+    }
 }
 
 fn main() {
@@ -453,6 +707,144 @@ mod tests {
             enabled,
             fired_day: String::new(),
         }
+    }
+
+    #[test]
+    fn touch_cancel_clears_press_without_dispatch() {
+        let mut h = rabbiz_app_kit::TestHarness::new(ClockApp::new());
+        let controls = ui::controls(h.state(), 720, 1600);
+        let tab = controls
+            .iter()
+            .find(|c| c.id == 1)
+            .expect("alarm tab control")
+            .r;
+        let pos = tab.center();
+        h.send(AppEvent::TouchDown { id: 0, pos });
+        assert_eq!(h.state().pressed, Some(1));
+        assert!(h.cancel_touch(0).is_some());
+        assert_eq!(h.state().pressed, None);
+        assert!(matches!(h.state().tab, Tab::Clock));
+    }
+
+    #[test]
+    fn clock_exposes_a_valid_labeled_accessibility_tree() {
+        let h = rabbiz_app_kit::TestHarness::new(ClockApp::new());
+        let tree = h
+            .accessibility_snapshot()
+            .expect("Clock provides semantic controls");
+        assert_eq!(tree.validate(), Ok(()));
+        assert_eq!(tree.nodes[0].role, rabbiz_app_kit::AccessibleRole::Window);
+        assert_eq!(tree.focusable_ids(), vec![1000, 1001, 1002, 1003]);
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .find(|node| node.id == 1000)
+                .map(|node| node.state.selected),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn keyboard_focus_cycles_and_enter_activates_focused_control() {
+        let mut h = rabbiz_app_kit::TestHarness::new(ClockApp::new());
+        let before_focus = h.render();
+        h.send(AppEvent::Key {
+            keysym: 0xff09, // Tab
+            utf8: None,
+        });
+        assert_eq!(h.state().focus_order.focused(), Some(1000));
+        assert_ne!(before_focus.data, h.render().data, "focus indicator is visible");
+        assert_eq!(
+            h.accessibility_snapshot()
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|node| node.id == 1000)
+                .unwrap()
+                .state
+                .focused,
+            true
+        );
+        h.send(AppEvent::Key {
+            keysym: 0xff09,
+            utf8: None,
+        });
+        assert_eq!(h.state().focus_order.focused(), Some(1001));
+        h.send(AppEvent::Key {
+            keysym: 0xff0d, // Return
+            utf8: None,
+        });
+        assert!(matches!(h.state().tab, Tab::Alarm));
+    }
+
+    #[test]
+    fn accessibility_activation_uses_current_valid_node_and_toggles_switch() {
+        let mut h = rabbiz_app_kit::TestHarness::new(ClockApp::new());
+        h.state_mut().tab = Tab::Alarm;
+        h.state_mut().alarms = vec![alarm("accessible-alarm", 8, 0, true)];
+        let tree = h.accessibility_snapshot().unwrap();
+        let switch = tree
+            .nodes
+            .iter()
+            .find(|node| node.role == rabbiz_app_kit::AccessibleRole::Checkbox)
+            .expect("alarm switch");
+        let switch_id = switch.id;
+        let ti = TextInputCtl::headless();
+        assert!(h
+            .state_mut()
+            .handle_accessibility_action(
+                switch_id,
+                rabbiz_app_kit::AccessibleAction::Activate,
+                &ti,
+            )
+            .dirty);
+        assert!(!h.state().alarms[0].enabled);
+
+        assert!(!h
+            .state_mut()
+            .handle_accessibility_action(999_999, rabbiz_app_kit::AccessibleAction::Activate, &ti)
+            .dirty);
+        assert!(!h.state().alarms[0].enabled);
+    }
+
+    #[test]
+    fn dragging_out_and_back_does_not_activate_clock_control() {
+        let mut h = rabbiz_app_kit::TestHarness::new(ClockApp::new());
+        let tab = ui::controls(h.state(), 720, 1600)
+            .into_iter()
+            .find(|c| c.id == 1)
+            .expect("stopwatch tab control")
+            .hit_rect();
+        let start = tab.center();
+        h.send(AppEvent::TouchDown { id: 3, pos: start });
+        h.send(AppEvent::TouchMove {
+            id: 3,
+            pos: rabbiz_app_kit::Point::new(700, 1500),
+        });
+        assert_eq!(h.state().pressed, None);
+        h.send(AppEvent::TouchMove { id: 3, pos: start });
+        h.send(AppEvent::TouchUp { id: 3, pos: start });
+        assert!(matches!(h.state().tab, Tab::Clock));
+        assert_eq!(h.state().pressed, None);
+    }
+
+    #[test]
+    fn alarm_switch_uses_48px_hit_height_without_changing_its_visual_bounds() {
+        let mut h = rabbiz_app_kit::TestHarness::new(ClockApp::new());
+        h.state_mut().tab = Tab::Alarm;
+        h.state_mut().alarms = vec![alarm("test", 8, 0, true)];
+        let switch = ui::controls(h.state(), 720, 1600)
+            .into_iter()
+            .find(|c| matches!(c.kind, ui::Kind::Switch { .. }))
+            .expect("alarm switch");
+        assert_eq!(switch.r.h, 32, "visible switch remains compact");
+        assert_eq!(switch.hit_rect().h, 48, "touch target reaches 48 px");
+
+        // Touch the 8px slop above the visible track and verify the alarm toggles.
+        let pos = rabbiz_app_kit::Point::new(switch.r.center().x, switch.r.y - 8);
+        h.send(AppEvent::TouchDown { id: 9, pos });
+        h.send(AppEvent::TouchUp { id: 9, pos });
+        assert!(!h.state().alarms[0].enabled);
     }
 
     /// Evidence screenshots: renders the four tabs to
@@ -498,5 +890,37 @@ mod tests {
         ];
         h.save_png(&dir.join(format!("clock-{tag}-stopwatch.png")))
             .expect("save stopwatch tab");
+    }
+
+
+}
+
+
+#[cfg(test)]
+mod semantic_back_regression_tests {
+    use super::*;
+    use rabbiz_app_kit::TestHarness;
+
+    #[test]
+    fn back_cancels_add_panel_then_minimizes() {
+        let mut h = TestHarness::new(ClockApp::new());
+        let alarms_before = h.state().alarms.len();
+        h.state_mut().raise_alert("Timer", "Time is up");
+        h.state_mut().adding = true;
+
+        h.back();
+        assert!(h.state().alert.is_some());
+        assert!(h.state().adding);
+        assert!(!h.minimize_requested());
+
+        h.state_mut().alert = None;
+        h.back();
+        assert!(!h.state().adding);
+        assert!(!h.minimize_requested());
+        assert_eq!(h.state().alarms.len(), alarms_before);
+
+        h.back();
+        assert!(h.minimize_requested());
+        assert!(!h.quit_requested());
     }
 }

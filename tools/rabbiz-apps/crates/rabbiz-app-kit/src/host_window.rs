@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use de_api::Pixels;
+use de_api::{Pixels, Point};
 use de_paint::Canvas;
 use softbuffer::{Context, Surface};
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose;
@@ -24,9 +24,9 @@ use winit::window::{Window, WindowAttributes, WindowId};
 pub use crate::app::{AppEvent, AppFrame, AppState, BTN_LEFT};
 use crate::app::{BTN_MIDDLE, BTN_RIGHT};
 use crate::sim_config::{
-    char_to_xkb, draw_sim_chrome, filter_key_utf8, SimOptions, ViewportFit, BEZEL_XRGB,
-    XKB_BACKSPACE, XKB_DELETE, XKB_DOWN, XKB_END, XKB_ESCAPE, XKB_HOME, XKB_LEFT, XKB_PAGE_DOWN,
-    XKB_PAGE_UP, XKB_RETURN, XKB_RIGHT, XKB_TAB, XKB_UP,
+    BEZEL_XRGB, SimOptions, ViewportFit, XKB_BACKSPACE, XKB_DELETE, XKB_DOWN, XKB_END, XKB_ESCAPE,
+    XKB_HOME, XKB_LEFT, XKB_PAGE_DOWN, XKB_PAGE_UP, XKB_RETURN, XKB_RIGHT, XKB_TAB, XKB_UP,
+    app_viewport_size, char_to_xkb, draw_sim_chrome, filter_key_utf8,
 };
 use crate::theme_watch::ThemeWatcher;
 
@@ -178,6 +178,11 @@ impl<S: AppState> HostSimApp<S> {
 
     fn dispatch(&mut self, event: AppEvent) {
         let frame = self.state.handle_event(event, &self.ti);
+        if self.state.take_minimize_request() {
+            if let Some(window) = &self.window {
+                window.set_minimized(true);
+            }
+        }
         if frame.dirty {
             self.dirty = true;
         }
@@ -193,8 +198,12 @@ impl<S: AppState> HostSimApp<S> {
             let (t, m) = self.active_theme_and_mode();
             (*t, m)
         };
+        let ime_visible = include_chrome && self.opts.show_chrome && self.opts.mock_osk;
+        let app_size = app_viewport_size(size, ime_visible);
+        let mut app_canvas = Canvas::filled(app_size, theme.bg);
+        self.state.render(&mut app_canvas, &theme);
         let mut canvas = Canvas::filled(size, theme.bg);
-        self.state.render(&mut canvas, &theme);
+        canvas.blit(&app_canvas.into_pixels(), Point::new(0, 0));
         if include_chrome {
             draw_sim_chrome(
                 &mut canvas,
@@ -384,14 +393,13 @@ impl<S: AppState + 'static> ApplicationHandler for HostSimApp<S> {
                             }
                         } else if self.left_touch_active {
                             self.left_touch_active = false;
-                            let pos = fit
-                                .window_to_app_clamped(self.cursor_phys.x, self.cursor_phys.y);
+                            let pos =
+                                fit.window_to_app_clamped(self.cursor_phys.x, self.cursor_phys.y);
                             self.dispatch(AppEvent::TouchUp { id: -1, pos });
                         }
                     }
                     MouseButton::Right | MouseButton::Middle => {
-                        if let Some(pos) =
-                            fit.window_to_app(self.cursor_phys.x, self.cursor_phys.y)
+                        if let Some(pos) = fit.window_to_app(self.cursor_phys.x, self.cursor_phys.y)
                         {
                             let evdev = if button == MouseButton::Right {
                                 BTN_RIGHT
@@ -417,6 +425,13 @@ impl<S: AppState + 'static> ApplicationHandler for HostSimApp<S> {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed {
+                    if event.logical_key == Key::Named(NamedKey::BrowserBack) {
+                        self.dispatch(AppEvent::Back);
+                        if self.quit {
+                            event_loop.exit();
+                        }
+                        return;
+                    }
                     if self.handle_shortcut(&event) {
                         if let Some(win) = &self.window {
                             win.request_redraw();
@@ -470,7 +485,7 @@ impl<S: AppState + 'static> ApplicationHandler for HostSimApp<S> {
         let dt = now.saturating_duration_since(self.last_tick);
         self.last_tick = now;
 
-        if self.animating || self.app.needs_tick() {
+        if self.animating || self.state.needs_tick() {
             self.dispatch(AppEvent::Tick(dt));
         }
 
@@ -494,7 +509,7 @@ impl<S: AppState + 'static> ApplicationHandler for HostSimApp<S> {
             }
         }
 
-        let wait_dur = if self.animating || self.app.needs_tick() {
+        let wait_dur = if self.animating || self.state.needs_tick() {
             Duration::from_millis(16)
         } else {
             Duration::from_millis(250)
@@ -553,7 +568,13 @@ fn screenshot_output_path(dir: &Path, app_id: &str) -> PathBuf {
         .map_or(0, |d| d.as_millis());
     let safe_id: String = app_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     dir.join(format!("{safe_id}-{ms}.png"))
 }

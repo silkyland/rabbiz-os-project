@@ -295,6 +295,7 @@ pub fn set_pref(key: &str, value: &str) -> Result<String, String> {
         }
         "homeOrder" => {
             prefs.home_order = parse_id_list(value)?;
+            prefs.home_layout_initialized = true;
             note = format!("home order: {}", join_ids(&prefs.home_order));
         }
         _ => unreachable!("key validated above"),

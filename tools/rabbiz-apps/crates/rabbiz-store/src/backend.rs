@@ -114,9 +114,9 @@ pub fn is_valid_pkg_id(id: &str) -> bool {
         && !id.starts_with('-')
         && !id.starts_with('.')
         && !id.contains("..")
-        && id.chars().all(|c| {
-            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '+' | '-')
-        })
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '+' | '-'))
 }
 
 /// One direct subprocess invocation in a background job (never invokes `sh -c`).
@@ -129,7 +129,10 @@ pub struct CommandStep {
 }
 
 impl CommandStep {
-    pub fn new(program: impl Into<String>, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
+    pub fn new(
+        program: impl Into<String>,
+        args: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
         Self {
             program: program.into(),
             args: args.into_iter().map(Into::into).collect(),
@@ -363,26 +366,24 @@ mod tests {
     fn curated_rbz_app_installs_and_removes_desktop_and_icon() {
         let tmp = std::env::temp_dir().join(format!("rabbiz-store-rbz-{}", std::process::id()));
 
-        let msg = install_curated_rbz_app_in(
-            &tmp,
-            "com.devded.rabbiz-weather",
-            "Rabbiz Weather",
-            true,
-        )
-        .expect("install");
+        let msg =
+            install_curated_rbz_app_in(&tmp, "com.devded.rabbiz-weather", "Rabbiz Weather", true)
+                .expect("install");
         assert!(msg.contains("Installed"));
-        assert!(tmp.join("applications/com.devded.rabbiz-weather.desktop").is_file());
-        assert!(tmp.join("icons/hicolor/scalable/apps/com.devded.rabbiz-weather.svg").is_file());
+        assert!(tmp
+            .join("applications/com.devded.rabbiz-weather.desktop")
+            .is_file());
+        assert!(tmp
+            .join("icons/hicolor/scalable/apps/com.devded.rabbiz-weather.svg")
+            .is_file());
 
-        let rm = install_curated_rbz_app_in(
-            &tmp,
-            "com.devded.rabbiz-weather",
-            "Rabbiz Weather",
-            false,
-        )
-        .expect("remove");
+        let rm =
+            install_curated_rbz_app_in(&tmp, "com.devded.rabbiz-weather", "Rabbiz Weather", false)
+                .expect("remove");
         assert!(rm.contains("Removed"));
-        assert!(!tmp.join("applications/com.devded.rabbiz-weather.desktop").exists());
+        assert!(!tmp
+            .join("applications/com.devded.rabbiz-weather.desktop")
+            .exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

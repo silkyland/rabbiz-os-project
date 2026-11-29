@@ -220,7 +220,7 @@ fn parse_ctl<I: Iterator<Item = String>>(
     use crate::ipc::{HwButtonKind, IpcCommand, OsdKind, PanelKind, TouchInjectPhase};
 
     let sub = it.next().ok_or(
-        "ctl needs a subcommand: state|lock|launch|screenshot|reload-theme|reload-apps|panel|osd|touch|key|button|mock",
+        "ctl needs a subcommand: state|lock|launch|screenshot|reload-theme|theme|reload-apps|panel|osd|touch|key|button|mock",
     )?;
     match sub.as_str() {
         "state" | "get_state" => Ok(IpcCommand::GetState),
@@ -244,6 +244,13 @@ fn parse_ctl<I: Iterator<Item = String>>(
             Ok(IpcCommand::Screenshot { save })
         }
         "reload-theme" | "reload_theme" => Ok(IpcCommand::ReloadTheme),
+        "theme" | "theme-mode" | "theme_mode" => {
+            let mode = it.next().ok_or("ctl theme needs light|dark")?;
+            if mode != "light" && mode != "dark" {
+                return Err("ctl theme needs light|dark".into());
+            }
+            Ok(IpcCommand::SetThemeMode { theme_mode: mode })
+        }
         "reload-apps" | "reload_apps" => Ok(IpcCommand::ReloadApps),
         "panel" => {
             let first = it
@@ -358,9 +365,9 @@ fn parse_ctl<I: Iterator<Item = String>>(
             Ok(IpcCommand::InjectHwButton { button })
         }
         "rotate" | "rotation" => {
-            let mode = it
-                .next()
-                .ok_or("ctl rotate needs auto|portrait|landscape_ccw|portrait_flipped|landscape_cw")?;
+            let mode = it.next().ok_or(
+                "ctl rotate needs auto|portrait|landscape_ccw|portrait_flipped|landscape_cw",
+            )?;
             let mode = mode.replace('-', "_");
             if mode != "auto" && de_api::Orientation::parse(&mode).is_none() {
                 return Err(format!("unknown rotation '{mode}'"));
@@ -368,8 +375,12 @@ fn parse_ctl<I: Iterator<Item = String>>(
             Ok(IpcCommand::SetRotation { mode })
         }
         "app-orientation" | "app_orientation" => {
-            let app_id = it.next().ok_or("ctl app-orientation needs <app-id> <request>")?;
-            let req = it.next().ok_or("ctl app-orientation needs <app-id> <request>")?;
+            let app_id = it
+                .next()
+                .ok_or("ctl app-orientation needs <app-id> <request>")?;
+            let req = it
+                .next()
+                .ok_or("ctl app-orientation needs <app-id> <request>")?;
             let request = de_api::OrientationRequest::parse(&req)
                 .ok_or_else(|| format!("unknown orientation request '{req}'"))?;
             Ok(IpcCommand::SetAppOrientation { app_id, request })
@@ -417,6 +428,40 @@ fn parse_ctl<I: Iterator<Item = String>>(
                 return Err("virtual-output dimensions out of range".into());
             }
             Ok(IpcCommand::SetVirtualOutput { width, height })
+        }
+        "emulated-device" | "emulated_device" | "emu-device" | "emu_device" => {
+            let dim = it.next().ok_or(
+                "ctl emulated-device needs <W>x<H> <handset|tablet> <portrait|landscape_ccw>",
+            )?;
+            let (w_s, h_s) = dim
+                .split_once('x')
+                .ok_or("ctl emulated-device needs <W>x<H>")?;
+            let native_width: u32 = w_s.parse().map_err(|_| "invalid width")?;
+            let native_height: u32 = h_s.parse().map_err(|_| "invalid height")?;
+            if !(320..=7680).contains(&native_width) || !(320..=4320).contains(&native_height) {
+                return Err("emulated-device dimensions out of range".into());
+            }
+            let form_factor = it
+                .next()
+                .ok_or("ctl emulated-device needs handset|tablet")?;
+            if form_factor != "handset" && form_factor != "tablet" {
+                return Err("ctl emulated-device form factor must be handset|tablet".into());
+            }
+            let orientation = it
+                .next()
+                .ok_or("ctl emulated-device needs portrait|landscape_ccw")?
+                .replace('-', "_");
+            if orientation != "portrait" && orientation != "landscape_ccw" {
+                return Err(
+                    "ctl emulated-device orientation must be portrait|landscape_ccw".into(),
+                );
+            }
+            Ok(IpcCommand::SetEmulatedDevice {
+                native_width,
+                native_height,
+                form_factor,
+                orientation,
+            })
         }
         "mock" => {
             let key = it.next().ok_or("ctl mock needs <key> <value>")?;
@@ -575,6 +620,29 @@ mod tests {
             Command::Ctl(IpcCommand::ReloadApps)
         );
         assert_eq!(
+            parse(argv(&["ctl", "theme", "dark"])).unwrap().command,
+            Command::Ctl(IpcCommand::SetThemeMode {
+                theme_mode: "dark".into(),
+            })
+        );
+        assert_eq!(
+            parse(argv(&[
+                "ctl",
+                "emulated-device",
+                "1600x2560",
+                "tablet",
+                "landscape-ccw",
+            ]))
+            .unwrap()
+            .command,
+            Command::Ctl(IpcCommand::SetEmulatedDevice {
+                native_width: 1600,
+                native_height: 2560,
+                form_factor: "tablet".into(),
+                orientation: "landscape_ccw".into(),
+            })
+        );
+        assert_eq!(
             parse(argv(&["ctl", "touch", "down", "360", "800"]))
                 .unwrap()
                 .command,
@@ -724,5 +792,30 @@ mod tests {
         assert!(parse(argv(&["ctl", "touch", "hover", "10", "20"])).is_err());
         assert!(parse(argv(&["ctl", "button", "camera"])).is_err());
         assert!(parse(argv(&["ctl", "key", "28", "hold"])).is_err());
+        assert!(parse(argv(&["ctl", "theme", "auto"])).is_err());
+        assert!(parse(argv(&[
+            "ctl",
+            "emulated-device",
+            "319x1600",
+            "handset",
+            "portrait",
+        ]))
+        .is_err());
+        assert!(parse(argv(&[
+            "ctl",
+            "emulated-device",
+            "720x1600",
+            "desktop",
+            "portrait",
+        ]))
+        .is_err());
+        assert!(parse(argv(&[
+            "ctl",
+            "emulated-device",
+            "720x1600",
+            "handset",
+            "landscape_cw",
+        ]))
+        .is_err());
     }
 }

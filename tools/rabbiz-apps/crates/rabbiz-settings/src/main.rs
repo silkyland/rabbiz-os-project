@@ -19,7 +19,9 @@ use de_config::keyboards::{discover_keyboards, KeyboardInfo};
 use de_config::Prefs;
 use de_paint::text;
 use rabbiz_app_kit::{
-    icons, ui, widgets, AppEvent, AppFrame, AppState, Canvas, Rect, TextBuffer, TextInputCtl, Theme,
+    icons, ui, widgets, AccessibilitySnapshot, AccessibleAction, AccessibleActionRequest,
+    AccessibleNode, AccessibleRole, AccessibleState, AppEvent, AppFrame, AppState, Canvas,
+    FocusOrder, Rect, TextBuffer, TextInputCtl, Theme,
 };
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose;
 
@@ -81,6 +83,118 @@ struct SettingsApp {
     search_focused: bool,
     /// Last rendered search-pill rect (hit-tested ahead of placed rows).
     search_rect: Rect,
+    /// Semantic Back reached the settings root; consumed once by the runtime.
+    minimize_pending: bool,
+    /// Stable keyboard/AT-SPI focus traversal order for visible semantic controls.
+    focus_order: FocusOrder,
+    /// Focus rings appear after keyboard or AT-SPI focus movement, not merely
+    /// because the first control exists in the traversal order.
+    keyboard_focus_visible: bool,
+}
+
+const A11Y_ROOT_ID: u64 = 1;
+const A11Y_CONTENT_ID: u64 = 2;
+const A11Y_PASSWORD_DIALOG_ID: u64 = 3;
+const A11Y_SEARCH_FIELD_ID: u64 = 10;
+const A11Y_SEARCH_CLEAR_ID: u64 = 11;
+const A11Y_SECTION_CONNECTIVITY_ID: u64 = 200;
+const A11Y_SECTION_NOTIFICATIONS_ID: u64 = 201;
+const A11Y_SECTION_SOUND_ID: u64 = 202;
+const A11Y_SECTION_DISPLAY_ID: u64 = 203;
+const A11Y_SECTION_PERSONALIZATION_ID: u64 = 204;
+const A11Y_SECTION_SYSTEM_ID: u64 = 205;
+const A11Y_WIFI_PICK_BASE: u64 = 10_000;
+const A11Y_BT_PICK_BASE: u64 = 20_000;
+const A11Y_WALLPAPER_PICK_BASE: u64 = 30_000;
+const A11Y_TIMEOUT_PICK_BASE: u64 = 40_000;
+const A11Y_SEARCH_ENGINE_PICK_BASE: u64 = 50_000;
+const A11Y_KEYBOARD_PICK_BASE: u64 = 60_000;
+
+/// Semantic control geometry derived from the same `Hit`/layout rows used by
+/// touch and rendering. IDs remain stable across visibility/order changes.
+#[derive(Debug, Clone)]
+struct A11yControl {
+    id: u64,
+    parent: u64,
+    hit: Hit,
+    rect: Rect,
+    role: AccessibleRole,
+    name: String,
+    value: Option<String>,
+    enabled: bool,
+    focused: bool,
+    selected: bool,
+    checked: Option<bool>,
+    expanded: Option<bool>,
+    actions: Vec<AccessibleAction>,
+}
+
+fn a11y_hit_id(hit: Hit) -> Option<u64> {
+    match hit {
+        Hit::None | Hit::SearchField | Hit::SearchClear => None,
+        Hit::DarkTheme => Some(100),
+        Hit::Brightness => Some(101),
+        Hit::Volume => Some(102),
+        Hit::Mute => Some(103),
+        Hit::Dnd => Some(104),
+        Hit::Wifi => Some(110),
+        Hit::WifiNetworksToggle => Some(111),
+        Hit::WifiRescan => Some(112),
+        Hit::WifiForget => Some(113),
+        Hit::WifiPassField => Some(114),
+        Hit::WifiPassConnect => Some(115),
+        Hit::WifiPassCancel => Some(116),
+        Hit::Bluetooth => Some(120),
+        Hit::BtDevicesToggle => Some(121),
+        Hit::BtRescan => Some(122),
+        Hit::WallpaperToggle => Some(130),
+        Hit::TimeoutToggle => Some(140),
+        Hit::SearchEngineToggle => Some(150),
+        Hit::KeyboardToggle => Some(160),
+        Hit::OskHaptic => Some(161),
+        Hit::OskSound => Some(162),
+        Hit::ThirdParty => Some(163),
+        Hit::WifiPick(i) => Some(A11Y_WIFI_PICK_BASE + i as u64),
+        Hit::BtPick(i) => Some(A11Y_BT_PICK_BASE + i as u64),
+        Hit::WallpaperPick(i) => Some(A11Y_WALLPAPER_PICK_BASE + i as u64),
+        Hit::TimeoutPick(sec) => Some(A11Y_TIMEOUT_PICK_BASE + u64::from(sec)),
+        Hit::SearchEnginePick(i) => Some(A11Y_SEARCH_ENGINE_PICK_BASE + i as u64),
+        Hit::KeyboardPick(i) => Some(A11Y_KEYBOARD_PICK_BASE + i as u64),
+    }
+}
+
+fn parse_slider_value(value: &str) -> Option<f32> {
+    let trimmed = value.trim().trim_end_matches('%').trim();
+    let raw: f32 = trimmed.parse().ok()?;
+    let frac = if raw > 1.0 { raw / 100.0 } else { raw };
+    Some(frac.clamp(0.0, 1.0))
+}
+
+fn a11y_section_id(name: &str) -> Option<u64> {
+    match name {
+        "Connectivity" => Some(A11Y_SECTION_CONNECTIVITY_ID),
+        "Notifications" => Some(A11Y_SECTION_NOTIFICATIONS_ID),
+        "Sound" => Some(A11Y_SECTION_SOUND_ID),
+        "Display" => Some(A11Y_SECTION_DISPLAY_ID),
+        "Personalization" => Some(A11Y_SECTION_PERSONALIZATION_ID),
+        "System" => Some(A11Y_SECTION_SYSTEM_ID),
+        _ => None,
+    }
+}
+
+fn union_rects(rects: impl IntoIterator<Item = Rect>) -> Rect {
+    let mut iter = rects.into_iter().filter(|rect| !rect.is_empty());
+    let Some(first) = iter.next() else {
+        return Rect::new(0, 0, 0, 0);
+    };
+    let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.right(), first.bottom());
+    for rect in iter {
+        x0 = x0.min(rect.x);
+        y0 = y0.min(rect.y);
+        x1 = x1.max(rect.right());
+        y1 = y1.max(rect.bottom());
+    }
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
 }
 
 impl SettingsApp {
@@ -147,6 +261,9 @@ impl SettingsApp {
             query: TextBuffer::new(),
             search_focused: false,
             search_rect: Rect::new(0, 0, 0, 0),
+            minimize_pending: false,
+            focus_order: FocusOrder::default(),
+            keyboard_focus_visible: false,
         }
     }
 
@@ -304,6 +421,39 @@ impl SettingsApp {
             self.search_focused = false;
             ti.deactivate();
         }
+    }
+
+    /// Consume one semantic Back layer without ever quitting the process.
+    fn system_back(&mut self, ti: &TextInputCtl) -> bool {
+        if self.wifi_pass_focused {
+            self.wifi_pass_ssid = None;
+            self.wifi_pass.clear();
+            self.wifi_pass_focused = false;
+            ti.deactivate();
+            return true;
+        }
+        if self.search_focused {
+            self.unfocus_search(ti);
+            return true;
+        }
+        if !self.query.is_empty() {
+            self.query.clear();
+            self.scroll = 0;
+            return true;
+        }
+        if self.open.wifi
+            || self.open.bluetooth
+            || self.open.wallpaper
+            || self.open.timeout
+            || self.open.search_engine
+            || self.open.keyboard
+        {
+            self.open = Open::default();
+            self.wifi_pass_ssid = None;
+            self.wifi_pass_focused = false;
+            return true;
+        }
+        false
     }
 
     fn activate(&mut self, hit: Hit, ti: &TextInputCtl) {
@@ -575,6 +725,423 @@ impl SettingsApp {
             _ => {}
         }
     }
+
+    /// Semantic controls for the active settings screen. The Wi-Fi password
+    /// prompt is a transient modal layer: while it is present, background
+    /// controls are intentionally omitted until Connect/Cancel/Back closes it.
+    fn a11y_controls(&self) -> Vec<A11yControl> {
+        if self.size.w <= 0 || self.size.h <= 0 || self.search_rect.is_empty() {
+            return Vec::new();
+        }
+        let password_modal = self.wifi_pass_ssid.is_some();
+        let mut out = Vec::new();
+        if !password_modal {
+            let focused = (self.keyboard_focus_visible
+                && self.focus_order.focused() == Some(A11Y_SEARCH_FIELD_ID))
+                || self.search_focused;
+            out.push(A11yControl {
+                id: A11Y_SEARCH_FIELD_ID,
+                parent: A11Y_CONTENT_ID,
+                hit: Hit::SearchField,
+                rect: self.search_rect,
+                role: AccessibleRole::TextField,
+                name: "Search settings".into(),
+                value: (!self.query.is_empty()).then(|| self.query.as_str().to_string()),
+                enabled: true,
+                focused,
+                selected: false,
+                checked: None,
+                expanded: None,
+                actions: vec![
+                    AccessibleAction::Focus,
+                    AccessibleAction::Activate,
+                    AccessibleAction::SetValue,
+                ],
+            });
+            if !self.query.is_empty() {
+                let focused = self.keyboard_focus_visible
+                    && self.focus_order.focused() == Some(A11Y_SEARCH_CLEAR_ID);
+                out.push(A11yControl {
+                    id: A11Y_SEARCH_CLEAR_ID,
+                    parent: A11Y_CONTENT_ID,
+                    hit: Hit::SearchClear,
+                    rect: widgets::SearchPill::clear_rect(self.search_rect),
+                    role: AccessibleRole::Button,
+                    name: "Clear search".into(),
+                    value: None,
+                    enabled: true,
+                    focused,
+                    selected: false,
+                    checked: None,
+                    expanded: None,
+                    actions: vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                });
+            }
+        }
+
+        let (rows, _) = model::layout_all(
+            self.size,
+            self.top,
+            self.scroll,
+            &self.open,
+            &self.facts(),
+            self.query.as_str(),
+        );
+        let mut current_section = A11Y_CONTENT_ID;
+        for p in rows {
+            if let View::Section(name) = &p.view {
+                current_section = a11y_section_id(name).unwrap_or(A11Y_CONTENT_ID);
+                continue;
+            }
+            if password_modal
+                && !matches!(
+                    p.hit,
+                    Hit::WifiPassField | Hit::WifiPassConnect | Hit::WifiPassCancel
+                )
+            {
+                continue;
+            }
+            let Some(id) = a11y_hit_id(p.hit) else {
+                continue;
+            };
+            let (
+                role,
+                name,
+                value,
+                enabled,
+                selected,
+                checked,
+                expanded,
+                mut actions,
+            ) = match &p.view {
+                View::Switch {
+                    title,
+                    sub,
+                    on,
+                    unknown,
+                    ..
+                } => (
+                    AccessibleRole::Checkbox,
+                    (*title).to_string(),
+                    sub.clone(),
+                    !unknown,
+                    false,
+                    Some(*on),
+                    None,
+                    vec![AccessibleAction::Focus, AccessibleAction::Toggle],
+                ),
+                View::Slider { title, frac, value, .. } => (
+                    AccessibleRole::Slider,
+                    (*title).to_string(),
+                    Some(value.clone()),
+                    frac.is_some(),
+                    false,
+                    None,
+                    None,
+                    vec![
+                        AccessibleAction::Focus,
+                        AccessibleAction::Increment,
+                        AccessibleAction::Decrement,
+                        AccessibleAction::SetValue,
+                    ],
+                ),
+                View::Nav {
+                    title,
+                    value,
+                    open,
+                    ..
+                } => (
+                    AccessibleRole::Button,
+                    (*title).to_string(),
+                    Some(value.clone()),
+                    true,
+                    false,
+                    None,
+                    Some(*open),
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                View::Swatch {
+                    name, selected, ..
+                } => (
+                    AccessibleRole::Button,
+                    format!("Wallpaper: {name}"),
+                    None,
+                    true,
+                    *selected,
+                    None,
+                    None,
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                View::Pill { label, selected } => (
+                    AccessibleRole::Button,
+                    (*label).to_string(),
+                    None,
+                    true,
+                    *selected,
+                    None,
+                    None,
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                View::KeyRow {
+                    name,
+                    installed,
+                    active,
+                } => (
+                    AccessibleRole::Button,
+                    name.clone(),
+                    Some(if *active {
+                        "Active".into()
+                    } else if *installed {
+                        "Available".into()
+                    } else {
+                        "Not installed".into()
+                    }),
+                    *installed,
+                    *active,
+                    None,
+                    None,
+                    vec![AccessibleAction::Focus, AccessibleAction::Activate],
+                ),
+                View::TextField {
+                    placeholder,
+                    value,
+                    ..
+                } => (
+                    AccessibleRole::TextField,
+                    placeholder.clone(),
+                    (!value.is_empty()).then(|| "•".repeat(value.chars().count())),
+                    true,
+                    false,
+                    None,
+                    None,
+                    vec![
+                        AccessibleAction::Focus,
+                        AccessibleAction::Activate,
+                        AccessibleAction::SetValue,
+                    ],
+                ),
+                _ => continue,
+            };
+            if matches!(p.hit, Hit::WifiPassCancel) {
+                actions.push(AccessibleAction::Dismiss);
+            }
+            let focused = (self.keyboard_focus_visible && self.focus_order.focused() == Some(id))
+                || (self.wifi_pass_focused && p.hit == Hit::WifiPassField);
+            out.push(A11yControl {
+                id,
+                parent: if password_modal {
+                    A11Y_PASSWORD_DIALOG_ID
+                } else {
+                    current_section
+                },
+                hit: p.hit,
+                rect: p.rect,
+                role,
+                name,
+                value,
+                enabled,
+                focused,
+                selected,
+                checked,
+                expanded,
+                actions,
+            });
+        }
+        out
+    }
+
+    fn sync_accessibility_focus(&mut self) {
+        let ids = self
+            .a11y_controls()
+            .into_iter()
+            .filter(|control| control.enabled && control.actions.contains(&AccessibleAction::Focus))
+            .map(|control| control.id);
+        self.focus_order.set_ids(ids);
+        if self.search_focused {
+            let _ = self.focus_order.focus(A11Y_SEARCH_FIELD_ID);
+        } else if self.wifi_pass_focused {
+            if let Some(id) = a11y_hit_id(Hit::WifiPassField) {
+                let _ = self.focus_order.focus(id);
+            }
+        }
+    }
+
+    fn focused_a11y_control(&self) -> Option<A11yControl> {
+        let focused = self.focus_order.focused()?;
+        self.a11y_controls()
+            .into_iter()
+            .find(|control| control.id == focused)
+    }
+
+    /// Apply the text-input side of semantic focus without activating the
+    /// control itself. Moving away from a text field ends IME focus but keeps
+    /// the surrounding password/search layer and its committed text intact.
+    fn apply_focus_text_state(&mut self, hit: Hit, ti: &TextInputCtl) {
+        match hit {
+            Hit::SearchField => {
+                self.wifi_pass_focused = false;
+                self.search_focused = true;
+                ti.activate(ContentPurpose::Normal);
+                ti.set_surrounding(self.query.as_str(), self.query.cursor());
+            }
+            Hit::WifiPassField => {
+                self.search_focused = false;
+                self.wifi_pass_focused = true;
+                ti.activate(ContentPurpose::Password);
+                ti.set_surrounding(self.wifi_pass.as_str(), self.wifi_pass.cursor());
+            }
+            _ => {
+                let had_text_focus = self.search_focused || self.wifi_pass_focused;
+                self.search_focused = false;
+                self.wifi_pass_focused = false;
+                if had_text_focus {
+                    ti.deactivate();
+                }
+            }
+        }
+    }
+
+    /// Keep a keyboard-focused row inside the scroll viewport. Coordinates
+    /// are already viewport-space, so the delta can be computed directly.
+    fn ensure_focus_visible(&mut self) {
+        if self.size.w <= 0 || self.size.h <= 0 {
+            return;
+        }
+        let Some(control) = self.focused_a11y_control() else {
+            return;
+        };
+        if matches!(control.hit, Hit::SearchField | Hit::SearchClear) {
+            return;
+        }
+        let top = self.top;
+        let bottom = self.size.h - ui::BOTTOM_SAFE;
+        let mut scroll = self.scroll;
+        if control.rect.y < top {
+            scroll -= top - control.rect.y + 8;
+        } else if control.rect.bottom() > bottom {
+            scroll += control.rect.bottom() - bottom + 8;
+        }
+        self.scroll = clamp_scroll(scroll, self.content_h, self.viewport_h());
+    }
+
+    fn move_keyboard_focus(&mut self, reverse: bool, ti: &TextInputCtl) -> bool {
+        self.sync_accessibility_focus();
+        let ids: Vec<u64> = self
+            .a11y_controls()
+            .into_iter()
+            .filter(|control| control.enabled && control.actions.contains(&AccessibleAction::Focus))
+            .map(|control| control.id)
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        let id = if !self.keyboard_focus_visible {
+            if self.search_focused || self.wifi_pass_focused {
+                // A touch/AT-SPI focus already established the current text
+                // control even though no keyboard ring was visible yet; Tab
+                // should move onward instead of spending one press reselecting it.
+                self.focus_order.next(reverse).expect("nonempty focus ids")
+            } else {
+                let id = if reverse {
+                    *ids.last().expect("nonempty focus ids")
+                } else {
+                    ids[0]
+                };
+                let _ = self.focus_order.focus(id);
+                id
+            }
+        } else {
+            self.focus_order.next(reverse).expect("nonempty focus ids")
+        };
+        self.keyboard_focus_visible = true;
+        if let Some(control) = self
+            .a11y_controls()
+            .into_iter()
+            .find(|control| control.id == id)
+        {
+            self.apply_focus_text_state(control.hit, ti);
+        }
+        self.ensure_focus_visible();
+        true
+    }
+
+    fn activate_focused_control(&mut self, ti: &TextInputCtl) -> bool {
+        if !self.keyboard_focus_visible {
+            return false;
+        }
+        self.sync_accessibility_focus();
+        let Some(control) = self.focused_a11y_control() else {
+            return false;
+        };
+        if !control.enabled {
+            return true;
+        }
+        let activatable = control.actions.contains(&AccessibleAction::Activate)
+            || control.actions.contains(&AccessibleAction::Toggle);
+        if activatable {
+            self.activate(control.hit, ti);
+            self.sync_accessibility_focus();
+            self.ensure_focus_visible();
+        }
+        activatable
+    }
+
+    fn set_slider_fraction(&mut self, hit: Hit, frac: f32) -> bool {
+        if !matches!(hit, Hit::Brightness | Hit::Volume) {
+            return false;
+        }
+        let (rows, _) = model::layout_all(
+            self.size,
+            self.top,
+            self.scroll,
+            &self.open,
+            &self.facts(),
+            self.query.as_str(),
+        );
+        let Some(row) = rows.iter().find(|row| row.hit == hit) else {
+            return false;
+        };
+        let track = model::slider_track(row.rect);
+        let x = track.x + (frac.clamp(0.0, 1.0) * track.w as f32).round() as i32;
+        self.apply_slider(hit, x);
+        self.commit_slider(hit);
+        true
+    }
+
+    fn step_focused_slider(&mut self, delta: f32) -> bool {
+        let Some(control) = self.focused_a11y_control() else {
+            return false;
+        };
+        if control.role != AccessibleRole::Slider || !control.enabled {
+            return false;
+        }
+        let Some(current) = (match control.hit {
+            Hit::Brightness => self.brightness,
+            Hit::Volume => self.volume.map(|v| v.0),
+            _ => None,
+        }) else {
+            return false;
+        };
+        self.set_slider_fraction(control.hit, (current + delta).clamp(0.0, 1.0))
+    }
+
+    fn draw_accessibility_focus_ring(&self, canvas: &mut Canvas, theme: &Theme) {
+        if !self.keyboard_focus_visible {
+            return;
+        }
+        let Some(control) = self.focused_a11y_control() else {
+            return;
+        };
+        let r = control.rect;
+        if r.is_empty() || r.bottom() < 0 || r.y > self.size.h {
+            return;
+        }
+        let w = 3;
+        canvas.fill_rect(Rect::new(r.x, r.y, r.w, w), theme.accent);
+        canvas.fill_rect(Rect::new(r.x, r.bottom() - w, r.w, w), theme.accent);
+        canvas.fill_rect(Rect::new(r.x, r.y, w, r.h), theme.accent);
+        canvas.fill_rect(Rect::new(r.right() - w, r.y, w, r.h), theme.accent);
+    }
 }
 
 impl AppState for SettingsApp {
@@ -588,6 +1155,18 @@ impl AppState for SettingsApp {
     fn handle_event(&mut self, event: AppEvent, ti: &TextInputCtl) -> AppFrame {
         self.drain_radio();
         match event {
+            AppEvent::Back => {
+                if self.system_back(ti) {
+                    AppFrame {
+                        dirty: true,
+                        animating: self.wifi_scanning || self.bt_scanning,
+                        ..Default::default()
+                    }
+                } else {
+                    self.minimize_pending = true;
+                    AppFrame::default()
+                }
+            }
             AppEvent::TouchDown { id, pos } => {
                 if self.touch.is_some() {
                     return AppFrame {
@@ -596,6 +1175,9 @@ impl AppState for SettingsApp {
                     };
                 }
                 let hit = self.hit_at(pos);
+                // Touch interaction hides the keyboard-only focus ring; the next
+                // Tab starts a fresh visible keyboard traversal session.
+                self.keyboard_focus_visible = false;
                 // Tap outside the search pill drops search focus (query kept).
                 if !matches!(hit, Hit::SearchField | Hit::SearchClear) {
                     self.unfocus_search(ti);
@@ -697,7 +1279,45 @@ impl AppState for SettingsApp {
                     ..Default::default()
                 }
             }
+            AppEvent::TouchCancel { id, .. } => {
+                let Some(t) = self.touch.as_ref() else {
+                    return AppFrame::default();
+                };
+                if t.id != id {
+                    return AppFrame::default();
+                }
+                self.touch = None;
+                self.pressed = None;
+                AppFrame {
+                    dirty: true,
+                    animating: self.wifi_scanning || self.bt_scanning,
+                    ..Default::default()
+                }
+            }
             AppEvent::Key { keysym, utf8 } => {
+                // Tab and ISO_Left_Tab (the keysym normally produced for
+                // Shift+Tab) traverse semantic controls even while a text
+                // field is active, matching desktop keyboard expectations.
+                if matches!(keysym, 0xff09 | 0xfe20) {
+                    let reverse = keysym == 0xfe20;
+                    self.move_keyboard_focus(reverse, ti);
+                    return AppFrame {
+                        dirty: true,
+                        animating: self.wifi_scanning || self.bt_scanning,
+                        ..Default::default()
+                    };
+                }
+                if !self.wifi_pass_focused
+                    && !self.search_focused
+                    && matches!(keysym, 0xff0d | 0xff8d | 0x20)
+                    && self.activate_focused_control(ti)
+                {
+                    return AppFrame {
+                        dirty: true,
+                        animating: self.wifi_scanning || self.bt_scanning,
+                        ..Default::default()
+                    };
+                }
                 if self.wifi_pass_focused {
                     match keysym {
                         0xff1b => {
@@ -835,8 +1455,229 @@ impl AppState for SettingsApp {
         }
     }
 
+    fn accessibility_snapshot(&self) -> Option<AccessibilitySnapshot> {
+        if self.size.w <= 0 || self.size.h <= 0 {
+            return None;
+        }
+        let controls = self.a11y_controls();
+        if controls.is_empty() {
+            return None;
+        }
+        let mut nodes = Vec::with_capacity(controls.len() + 2);
+        nodes.push(AccessibleNode {
+            id: A11Y_ROOT_ID,
+            parent: None,
+            role: AccessibleRole::Window,
+            name: self.title().into(),
+            value: None,
+            bounds: Rect::new(0, 0, self.size.w, self.size.h),
+            state: AccessibleState {
+                enabled: true,
+                ..AccessibleState::default()
+            },
+            actions: Vec::new(),
+        });
+        nodes.push(AccessibleNode {
+            id: A11Y_CONTENT_ID,
+            parent: Some(A11Y_ROOT_ID),
+            role: AccessibleRole::Group,
+            name: "Settings controls".into(),
+            value: None,
+            bounds: Rect::new(0, self.top, self.size.w, self.viewport_h()),
+            state: AccessibleState {
+                enabled: true,
+                ..AccessibleState::default()
+            },
+            actions: Vec::new(),
+        });
+        if self.wifi_pass_ssid.is_some() {
+            let dialog_bounds = union_rects(controls.iter().map(|control| control.rect));
+            nodes.push(AccessibleNode {
+                id: A11Y_PASSWORD_DIALOG_ID,
+                parent: Some(A11Y_CONTENT_ID),
+                role: AccessibleRole::Dialog,
+                name: self
+                    .wifi_pass_ssid
+                    .as_ref()
+                    .map(|ssid| format!("Wi-Fi password for {ssid}"))
+                    .unwrap_or_else(|| "Wi-Fi password".into()),
+                value: None,
+                bounds: dialog_bounds,
+                state: AccessibleState {
+                    enabled: true,
+                    ..AccessibleState::default()
+                },
+                actions: Vec::new(),
+            });
+        } else {
+            let (rows, _) = model::layout_all(
+                self.size,
+                self.top,
+                self.scroll,
+                &self.open,
+                &self.facts(),
+                self.query.as_str(),
+            );
+            for row in rows {
+                let View::Section(name) = &row.view else {
+                    continue;
+                };
+                let Some(id) = a11y_section_id(name) else {
+                    continue;
+                };
+                if !controls.iter().any(|control| control.parent == id) {
+                    continue;
+                }
+                nodes.push(AccessibleNode {
+                    id,
+                    parent: Some(A11Y_CONTENT_ID),
+                    role: AccessibleRole::Group,
+                    name: (*name).into(),
+                    value: None,
+                    bounds: row.rect,
+                    state: AccessibleState {
+                        enabled: true,
+                        ..AccessibleState::default()
+                    },
+                    actions: Vec::new(),
+                });
+            }
+        }
+        nodes.extend(controls.into_iter().map(|control| AccessibleNode {
+            id: control.id,
+            parent: Some(control.parent),
+            role: control.role,
+            name: control.name,
+            value: control.value,
+            bounds: control.rect,
+            state: AccessibleState {
+                enabled: control.enabled,
+                focused: control.focused,
+                selected: control.selected,
+                checked: control.checked,
+                expanded: control.expanded,
+            },
+            actions: control.actions,
+        }));
+        let snapshot = AccessibilitySnapshot {
+            root: A11Y_ROOT_ID,
+            nodes,
+        };
+        snapshot.validate().ok()?;
+        Some(snapshot)
+    }
+
+    fn handle_accessibility_request(
+        &mut self,
+        request: AccessibleActionRequest,
+        ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.sync_accessibility_focus();
+        let Some(control) = self
+            .a11y_controls()
+            .into_iter()
+            .find(|control| control.id == request.target_node)
+        else {
+            return AppFrame::default();
+        };
+        if !control.enabled {
+            return AppFrame::default();
+        }
+
+        let focus_control = |this: &mut Self| {
+            if control.actions.contains(&AccessibleAction::Focus) {
+                let _ = this.focus_order.focus(control.id);
+                this.keyboard_focus_visible = true;
+                this.apply_focus_text_state(control.hit, ti);
+                this.ensure_focus_visible();
+            }
+        };
+
+        let handled = match request.action {
+            AccessibleAction::Focus => {
+                focus_control(self);
+                true
+            }
+            AccessibleAction::Activate | AccessibleAction::Toggle => {
+                if control.actions.contains(&AccessibleAction::Activate)
+                    || control.actions.contains(&AccessibleAction::Toggle)
+                {
+                    focus_control(self);
+                    self.activate(control.hit, ti);
+                    self.sync_accessibility_focus();
+                    self.ensure_focus_visible();
+                    true
+                } else {
+                    false
+                }
+            }
+            AccessibleAction::Dismiss => {
+                if control.hit == Hit::WifiPassCancel {
+                    focus_control(self);
+                    self.activate(control.hit, ti);
+                    true
+                } else {
+                    false
+                }
+            }
+            AccessibleAction::Increment | AccessibleAction::Decrement => {
+                if control.role == AccessibleRole::Slider {
+                    focus_control(self);
+                    let delta = if request.action == AccessibleAction::Increment {
+                        0.05
+                    } else {
+                        -0.05
+                    };
+                    self.step_focused_slider(delta)
+                } else {
+                    false
+                }
+            }
+            AccessibleAction::SetValue => {
+                let Some(value) = request.value else {
+                    return AppFrame::default();
+                };
+                match control.hit {
+                    Hit::SearchField => {
+                        focus_control(self);
+                        self.query.clear();
+                        self.query.insert(&value);
+                        self.scroll = 0;
+                        ti.set_surrounding(self.query.as_str(), self.query.cursor());
+                        true
+                    }
+                    Hit::WifiPassField => {
+                        focus_control(self);
+                        self.wifi_pass.clear();
+                        self.wifi_pass.insert(&value);
+                        ti.set_surrounding(self.wifi_pass.as_str(), self.wifi_pass.cursor());
+                        true
+                    }
+                    Hit::Brightness | Hit::Volume => {
+                        if let Some(frac) = parse_slider_value(&value) {
+                            focus_control(self);
+                            self.set_slider_fraction(control.hit, frac)
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                }
+            }
+        };
+        AppFrame {
+            dirty: handled,
+            animating: self.wifi_scanning || self.bt_scanning,
+            ..Default::default()
+        }
+    }
+
     fn needs_tick(&self) -> bool {
         self.wifi_scanning || self.bt_scanning
+    }
+
+    fn take_minimize_request(&mut self) -> bool {
+        std::mem::take(&mut self.minimize_pending)
     }
 
     fn render(&mut self, canvas: &mut Canvas, theme: &Theme) {
@@ -864,9 +1705,11 @@ impl AppState for SettingsApp {
         let (rows, content_h) = self.placed();
         self.content_h = content_h;
         self.scroll = clamp_scroll(self.scroll, content_h, self.viewport_h());
+        self.sync_accessibility_focus();
         for p in &rows {
             self.draw_row(canvas, theme, p);
         }
+        self.draw_accessibility_focus_ring(canvas, theme);
         // AOSP search: a friendly empty state when nothing matches.
         let filtering = !self.query.as_str().trim().is_empty();
         let has_pref = rows.iter().any(|p| {
@@ -1246,6 +2089,25 @@ mod tests {
     use super::*;
     use rabbiz_app_kit::TestHarness;
 
+    #[test]
+    fn touch_cancel_clears_slider_touch_without_release_commit() {
+        let mut h = TestHarness::new(SettingsApp::new());
+        let pos = Point::new(360, 500);
+        h.send(AppEvent::TouchDown { id: 9, pos });
+        h.state_mut().touch = Some(Touch {
+            id: 9,
+            start: pos,
+            last: pos,
+            hit: Hit::Brightness,
+            drag: Drag::Slider,
+        });
+        h.state_mut().pressed = Some(Hit::Brightness);
+
+        assert!(h.cancel_touch(9).is_some());
+        assert!(h.state().touch.is_none());
+        assert_eq!(h.state().pressed, None);
+    }
+
     /// Render-evidence shots: run this test, keep the PNGs, then compare
     /// against the pre-restyle frames (`settings-before-*.png`).
     #[test]
@@ -1291,5 +2153,235 @@ mod tests {
             })
             .collect();
         assert_eq!(titles, ["Brightness"]);
+    }
+
+
+}
+
+
+#[cfg(test)]
+mod accessibility_tests {
+    use super::*;
+    use rabbiz_app_kit::TestHarness;
+
+    fn focused_node(snapshot: &AccessibilitySnapshot) -> Option<&AccessibleNode> {
+        snapshot.nodes.iter().find(|node| node.state.focused)
+    }
+
+    #[test]
+    fn accessibility_tree_is_valid_labeled_and_uses_layout_rects() {
+        let mut h = TestHarness::new(SettingsApp::new());
+        let _ = h.render();
+        let snapshot = h.accessibility_snapshot().expect("settings snapshot");
+        assert_eq!(snapshot.validate(), Ok(()));
+
+        let search = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == A11Y_SEARCH_FIELD_ID)
+            .expect("search node");
+        assert_eq!(search.role, AccessibleRole::TextField);
+        assert_eq!(search.name, "Search settings");
+        assert_eq!(search.bounds, h.state().search_rect);
+
+        let dark_id = a11y_hit_id(Hit::DarkTheme).expect("dark id");
+        let dark = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == dark_id)
+            .expect("dark theme node");
+        let (rows, _) = model::layout_all(
+            h.state().size,
+            h.state().top,
+            h.state().scroll,
+            &h.state().open,
+            &h.state().facts(),
+            h.state().query.as_str(),
+        );
+        let placed = rows
+            .iter()
+            .find(|row| row.hit == Hit::DarkTheme)
+            .expect("dark theme row");
+        assert_eq!(dark.bounds, placed.rect);
+        assert_eq!(dark.parent, Some(A11Y_SECTION_DISPLAY_ID));
+        assert_eq!(dark.role, AccessibleRole::Checkbox);
+        assert!(dark.actions.contains(&AccessibleAction::Toggle));
+        assert!(snapshot.nodes.iter().all(|node| {
+            node.actions.is_empty() || !node.name.trim().is_empty()
+        }));
+
+        let timeout_pick = a11y_hit_id(Hit::TimeoutPick(30)).expect("timeout id");
+        assert!(!snapshot.nodes.iter().any(|node| node.id == timeout_pick));
+        h.state_mut().open.timeout = true;
+        let _ = h.render();
+        let expanded = h.accessibility_snapshot().expect("expanded snapshot");
+        assert!(expanded.nodes.iter().any(|node| node.id == timeout_pick));
+    }
+
+    #[test]
+    fn accessibility_keyboard_tab_shift_tab_moves_and_draws_visible_focus() {
+        let mut h = TestHarness::new(SettingsApp::new());
+        let _ = h.render();
+        h.key(0xff09, None);
+        let snapshot = h.accessibility_snapshot().expect("snapshot after tab");
+        assert_eq!(
+            focused_node(&snapshot).map(|node| node.id),
+            Some(A11Y_SEARCH_FIELD_ID)
+        );
+        assert!(h.state().search_focused);
+        assert!(h.ime_active());
+
+        h.key(0xff09, None);
+        let snapshot = h.accessibility_snapshot().expect("snapshot after second tab");
+        let focused = focused_node(&snapshot).expect("focused control").clone();
+        assert_ne!(focused.id, A11Y_SEARCH_FIELD_ID);
+        assert!(!h.state().search_focused);
+        assert!(h.state().keyboard_focus_visible);
+
+        let accent = h.theme().accent;
+        let px = h.render();
+        let x = (focused.bounds.x + 1).clamp(0, px.size.w - 1);
+        let y = (focused.bounds.y + 1).clamp(0, px.size.h - 1);
+        let at = ((y * px.size.w + x) * 4) as usize;
+        assert_eq!(&px.data[at..at + 3], &accent[..3]);
+
+        h.key(0xfe20, None);
+        let snapshot = h
+            .accessibility_snapshot()
+            .expect("snapshot after shift-tab");
+        assert_eq!(
+            focused_node(&snapshot).map(|node| node.id),
+            Some(A11Y_SEARCH_FIELD_ID)
+        );
+    }
+
+    #[test]
+    fn accessibility_enter_and_space_activate_focused_control() {
+        let mut h = TestHarness::new(SettingsApp::new());
+        let _ = h.render();
+        let wallpaper = a11y_hit_id(Hit::WallpaperToggle).expect("wallpaper id");
+        assert!(h.state_mut().focus_order.focus(wallpaper));
+        h.state_mut().keyboard_focus_visible = true;
+
+        h.key(0x20, Some(" "));
+        assert!(h.state().open.wallpaper);
+        h.key(0xff0d, None);
+        assert!(!h.state().open.wallpaper);
+    }
+
+    #[test]
+    fn accessibility_reverse_initial_focus_is_scrolled_into_view() {
+        let mut h = TestHarness::new(SettingsApp::new());
+        let _ = h.render();
+        h.key(0xfe20, None);
+        assert!(h.state().scroll > 0);
+        let snapshot = h.accessibility_snapshot().expect("reverse focus snapshot");
+        let focused = focused_node(&snapshot).expect("focused control");
+        assert!(focused.bounds.y >= h.state().top);
+        assert!(focused.bounds.bottom() <= h.size().h - ui::BOTTOM_SAFE);
+    }
+
+    #[test]
+    fn accessibility_action_routes_through_existing_dispatch_and_set_value() {
+        let mut h = TestHarness::new(SettingsApp::new());
+        let _ = h.render();
+        let ti = TextInputCtl::headless();
+        let wallpaper = a11y_hit_id(Hit::WallpaperToggle).expect("wallpaper id");
+        let frame = h.state_mut().handle_accessibility_request(
+            AccessibleActionRequest {
+                target_node: wallpaper,
+                action: AccessibleAction::Activate,
+                value: None,
+            },
+            &ti,
+        );
+        assert!(frame.dirty);
+        assert!(h.state().open.wallpaper);
+
+        let frame = h.state_mut().handle_accessibility_request(
+            AccessibleActionRequest {
+                target_node: A11Y_SEARCH_FIELD_ID,
+                action: AccessibleAction::SetValue,
+                value: Some("bright".into()),
+            },
+            &ti,
+        );
+        assert!(frame.dirty);
+        assert_eq!(h.state().query.as_str(), "bright");
+        assert!(h.state().search_focused);
+        let snapshot = h.accessibility_snapshot().expect("filtered snapshot");
+        let dark_id = a11y_hit_id(Hit::DarkTheme).expect("dark id");
+        let brightness_id = a11y_hit_id(Hit::Brightness).expect("brightness id");
+        assert!(!snapshot.nodes.iter().any(|node| node.id == dark_id));
+        assert!(snapshot.nodes.iter().any(|node| node.id == brightness_id));
+    }
+
+    #[test]
+    fn accessibility_password_prompt_limits_tree_to_modal_controls() {
+        let mut h = TestHarness::new(SettingsApp::new());
+        h.state_mut().wifi = Some(true);
+        h.state_mut().open.wifi = true;
+        h.state_mut().wifi_pass_ssid = Some("test-ssid".into());
+        h.state_mut().wifi_pass.insert("secret");
+        let _ = h.render();
+        let snapshot = h.accessibility_snapshot().expect("password modal snapshot");
+        assert_eq!(snapshot.validate(), Ok(()));
+        let mut ids: Vec<u64> = snapshot
+            .nodes
+            .iter()
+            .filter(|node| !node.actions.is_empty())
+            .map(|node| node.id)
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![114, 115, 116]);
+        assert!(snapshot.nodes.iter().any(|node| {
+            node.id == A11Y_PASSWORD_DIALOG_ID && node.role == AccessibleRole::Dialog
+        }));
+        assert!(snapshot
+            .nodes
+            .iter()
+            .filter(|node| !node.actions.is_empty())
+            .all(|node| node.parent == Some(A11Y_PASSWORD_DIALOG_ID)));
+        let password = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == 114)
+            .expect("password field");
+        assert_eq!(password.value.as_deref(), Some("••••••"));
+        assert!(!snapshot.nodes.iter().any(|node| {
+            node.value.as_deref().is_some_and(|value| value.contains("secret"))
+        }));
+        assert!(!snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == A11Y_SEARCH_FIELD_ID));
+    }
+}
+
+#[cfg(test)]
+mod semantic_back_regression_tests {
+    use super::*;
+    use rabbiz_app_kit::TestHarness;
+
+    #[test]
+    fn back_cancels_password_closes_panel_then_minimizes() {
+        let mut h = TestHarness::new(SettingsApp::new());
+        h.state_mut().open.wifi = true;
+        h.state_mut().wifi_pass_focused = true;
+        h.state_mut().wifi_pass_ssid = Some("test-ssid".into());
+
+        h.back();
+        assert!(!h.state().wifi_pass_focused);
+        assert!(h.state().wifi_pass_ssid.is_none());
+        assert!(h.state().open.wifi);
+        assert!(!h.minimize_requested());
+
+        h.back();
+        assert!(!h.state().open.wifi);
+        assert!(!h.minimize_requested());
+
+        h.back();
+        assert!(h.minimize_requested());
+        assert!(!h.quit_requested());
     }
 }

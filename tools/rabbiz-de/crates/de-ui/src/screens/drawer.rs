@@ -15,7 +15,7 @@ const ICON: i32 = 96;
 const HEADER_H: i32 = 40;
 const SECTION_GAP: i32 = 12;
 
-fn search_rect(size: Size) -> Rect {
+pub fn search_rect(size: Size) -> Rect {
     Rect::new(
         chrome::MARGIN,
         chrome::STATUS_H + 16,
@@ -28,6 +28,72 @@ fn view_rect(size: Size) -> Rect {
     let sf = search_rect(size);
     let top = sf.y + sf.h + 12;
     Rect::new(0, top, size.w, (size.h - top - chrome::NAV_H - 8).max(0))
+}
+
+/// Visible bounds for the `index`th filtered app in the main drawer grid.
+/// Includes the recent row's height when it is shown, matching rendering and
+/// hit-testing so keyboard focus follows the same app cell users can tap.
+#[must_use]
+pub fn app_focus_rect(
+    size: Size,
+    recent_len: usize,
+    filtered_len: usize,
+    index: usize,
+    scroll_px: i32,
+) -> Option<Rect> {
+    if index >= filtered_len {
+        return None;
+    }
+    let view = view_rect(size);
+    let recent_len = recent_len.min(COLS as usize);
+    let recent_height = if recent_len > 0 {
+        HEADER_H + rows_for(recent_len) * CELL_H + SECTION_GAP
+    } else {
+        0
+    };
+    let total = layout_height_grid(recent_len, filtered_len);
+    let scroll = scroll_px.max(0).min((total - view.h).max(0));
+    let start_y = recent_height + HEADER_H + index as i32 / COLS * CELL_H;
+    let x = grid_x0(size) + (index as i32 % COLS) * CELL_W;
+    let y = view.y + start_y - scroll;
+    let left = x.max(view.x);
+    let top = y.max(view.y);
+    let right = (x + CELL_W).min(view.right());
+    let bottom = (y + CELL_H).min(view.bottom());
+    (right > left && bottom > top).then(|| Rect::new(left, top, right - left, bottom - top))
+}
+
+/// Scroll offset that makes the selected app cell visible without changing
+/// the user's position when it is already fully in view.
+#[must_use]
+pub fn focus_scroll_offset(
+    size: Size,
+    recent_len: usize,
+    filtered_len: usize,
+    index: usize,
+    scroll_px: i32,
+) -> i32 {
+    let view = view_rect(size);
+    let recent_len = recent_len.min(COLS as usize);
+    let total = layout_height_grid(recent_len, filtered_len);
+    let max_scroll = (total - view.h).max(0);
+    let current = scroll_px.max(0).min(max_scroll);
+    if index >= filtered_len {
+        return current;
+    }
+    let recent_height = if recent_len > 0 {
+        HEADER_H + rows_for(recent_len) * CELL_H + SECTION_GAP
+    } else {
+        0
+    };
+    let y = recent_height + HEADER_H + index as i32 / COLS * CELL_H;
+    if y < current {
+        y.max(0).min(max_scroll)
+    } else if y + CELL_H > current + view.h {
+        (y + CELL_H - view.h).max(0).min(max_scroll)
+    } else {
+        current
+    }
 }
 
 fn grid_x0(size: Size) -> i32 {
@@ -387,6 +453,24 @@ mod tests {
         assert_eq!(layout_height(&a), HEADER_H + 2 * CELL_H);
         assert_eq!(filter_apps(&a, "gam").len(), 1);
         assert_eq!(filter_apps(&a, "gam")[0].id, "Gamma");
+    }
+
+    #[test]
+    fn keyboard_focus_bounds_and_scroll_match_drawer_grid() {
+        let size = Size::new(720, 1600);
+        let view = view_rect(size);
+        let recent = 4;
+        let count = 40;
+        let index = 32;
+        let scroll = focus_scroll_offset(size, recent, count, index, 0);
+        assert!(scroll > 0);
+        let rect = app_focus_rect(size, recent, count, index, scroll).unwrap();
+        assert!(view.contains(Point::new(rect.x, rect.y)));
+        assert!(view.contains(Point::new(rect.right() - 1, rect.bottom() - 1)));
+        assert_eq!(
+            focus_scroll_offset(size, recent, count, index, scroll),
+            scroll
+        );
     }
 
     #[test]

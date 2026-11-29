@@ -61,6 +61,9 @@ pub(crate) struct CalcApp {
     press_ms: f32,
     /// Set when the backspace long-press already fired `clear()`.
     long_fired: bool,
+    /// Semantic Back reached the keypad root; consumed once by the runtime.
+    minimize_pending: bool,
+    focus_order: rabbiz_app_kit::FocusOrder,
 }
 
 impl CalcApp {
@@ -81,7 +84,63 @@ impl CalcApp {
             now_ms: 0,
             press_ms: 0.0,
             long_fired: false,
+            minimize_pending: false,
+            focus_order: rabbiz_app_kit::FocusOrder::default(),
         }
+    }
+
+    fn accessible_hit(&self, target_node: u64) -> Option<Hit> {
+        match target_node {
+            4 if !self.history_open => Some(Hit::HistToggle),
+            6 if self.history_open => Some(Hit::HistClear),
+            1000..=1019 if !self.history_open => {
+                Some(Hit::Key((target_node - 1000) as usize))
+            }
+            3000.. if self.history_open => Some(Hit::HistRow((target_node - 3000) as usize)),
+            2 if self.history_open => Some(Hit::Scrim),
+            _ => None,
+        }
+    }
+
+    fn apply_accessibility_action(
+        &mut self,
+        target_node: u64,
+        action: rabbiz_app_kit::AccessibleAction,
+    ) -> AppFrame {
+        let Some(tree) = self.accessibility_snapshot() else {
+            return self.frame(false, false);
+        };
+        let Some(node) = tree.nodes.iter().find(|node| node.id == target_node) else {
+            return self.frame(false, false);
+        };
+        if !node.state.enabled || !node.actions.contains(&action) {
+            return self.frame(false, false);
+        }
+        match action {
+            rabbiz_app_kit::AccessibleAction::Focus => {
+                self.focus_order.set_ids(tree.focusable_ids());
+                let _ = self.focus_order.focus(target_node);
+            }
+            rabbiz_app_kit::AccessibleAction::Activate => {
+                if let Some(hit) = self.accessible_hit(target_node) {
+                    self.activate(hit);
+                }
+            }
+            rabbiz_app_kit::AccessibleAction::Dismiss if target_node == 2 => {
+                self.close_history();
+            }
+            _ => return self.frame(false, false),
+        }
+        if matches!(
+            action,
+            rabbiz_app_kit::AccessibleAction::Activate
+                | rabbiz_app_kit::AccessibleAction::Dismiss
+        ) {
+            if let Some(tree) = self.accessibility_snapshot() {
+                self.focus_order.set_ids(tree.focusable_ids());
+            }
+        }
+        self.frame(true, self.history_open || !self.hist_tween.done())
     }
 
     // -- expression mutation -------------------------------------------------
@@ -342,6 +401,11 @@ impl CalcApp {
         }
     }
 
+    fn request_minimize(&mut self) -> AppFrame {
+        self.minimize_pending = true;
+        self.frame(false, false)
+    }
+
     fn tick_anims(&mut self, dt: Duration) -> bool {
         self.now_ms += dt.as_millis() as u64;
         let mut running = false;
@@ -395,6 +459,38 @@ impl AppState for CalcApp {
 
     fn handle_event(&mut self, event: AppEvent, _ti: &TextInputCtl) -> AppFrame {
         match event {
+            AppEvent::Back => {
+                if self.history_open {
+                    self.close_history();
+                    self.frame(true, true)
+                } else {
+                    self.request_minimize()
+                }
+            }
+            AppEvent::Key { keysym, .. } if matches!(keysym, 0xff09 | 0xfe20) => {
+                let reverse = keysym == 0xfe20;
+                let old_focus = self.focus_order.focused();
+                if let Some(tree) = self.accessibility_snapshot() {
+                    let ids = tree.focusable_ids();
+                    self.focus_order.set_ids(ids.clone());
+                    if old_focus.is_some() && self.focus_order.focused() == old_focus {
+                        let _ = self.focus_order.next(reverse);
+                    } else if reverse {
+                        if let Some(last) = ids.last() {
+                            let _ = self.focus_order.focus(*last);
+                        }
+                    }
+                }
+                self.frame(true, false)
+            }
+            AppEvent::Key { keysym, .. } if matches!(keysym, 0xff0d | 0xff8d) => {
+                if let Some(id) = self.focus_order.focused() {
+                    self.apply_accessibility_action(id, rabbiz_app_kit::AccessibleAction::Activate)
+                } else {
+                    self.commit();
+                    self.frame(false, false)
+                }
+            }
             AppEvent::TouchDown { id, pos } => {
                 if self.pressed.is_some() {
                     return self.frame(false, false); // one touch at a time
@@ -451,6 +547,19 @@ impl AppState for CalcApp {
                 }
                 self.frame(true, true)
             }
+            AppEvent::TouchCancel { id, .. } => {
+                let Some((tid, _, _)) = self.pressed else {
+                    return self.frame(false, false);
+                };
+                if tid != id {
+                    return self.frame(false, false);
+                }
+                self.pressed = None;
+                self.press_ms = 0.0;
+                self.long_fired = false;
+                self.hist_scroll.on_touch_cancel();
+                self.frame(true, true)
+            }
             AppEvent::Key { utf8: Some(s), .. } => {
                 for ch in s.chars() {
                     match ch {
@@ -503,6 +612,171 @@ impl AppState for CalcApp {
         self.size = canvas.size();
         ui::render(self, canvas, theme);
     }
+
+    fn accessibility_snapshot(&self) -> Option<rabbiz_app_kit::AccessibilitySnapshot> {
+        use rabbiz_app_kit::{
+            AccessibleAction as Action, AccessibleNode as Node, AccessibleRole as Role,
+            AccessibleState as State, AccessibilitySnapshot,
+        };
+
+        let root = 1;
+        let mut nodes = vec![Node {
+            id: root,
+            parent: None,
+            role: Role::Window,
+            name: self.title().into(),
+            value: None,
+            bounds: Rect::new(0, 0, self.size.w, self.size.h),
+            state: State::default(),
+            actions: vec![],
+        }];
+        if self.history_open {
+            let panel = history_panel(self.size.w, self.size.h, self.history_progress());
+            nodes.push(Node {
+                id: 2,
+                parent: Some(root),
+                role: Role::Dialog,
+                name: "Calculation history".into(),
+                value: None,
+                bounds: panel,
+                state: State {
+                    enabled: true,
+                    ..State::default()
+                },
+                actions: vec![Action::Dismiss],
+            });
+            let layout = history_layout(panel, self.history.len());
+            nodes.push(Node {
+                id: 5,
+                parent: Some(2),
+                role: Role::List,
+                name: "Previous calculations".into(),
+                value: None,
+                bounds: layout.viewport,
+                state: State {
+                    enabled: true,
+                    ..State::default()
+                },
+                actions: vec![],
+            });
+            nodes.push(Node {
+                id: 6,
+                parent: Some(2),
+                role: Role::Button,
+                name: "Clear history".into(),
+                value: None,
+                bounds: layout.clear,
+                state: State {
+                    enabled: true,
+                    focused: self.focus_order.focused() == Some(6),
+                    ..State::default()
+                },
+                actions: vec![Action::Focus, Action::Activate],
+            });
+            let offset = self.hist_scroll.offset_i32();
+            for (index, row) in layout.rows.iter().enumerate() {
+                let Some(entry) = self.history.iter().rev().nth(index) else {
+                    break;
+                };
+                nodes.push(Node {
+                    id: 3000 + index as u64,
+                    parent: Some(5),
+                    role: Role::ListItem,
+                    name: format!("Calculation {}: {}", index + 1, entry.expr),
+                    value: Some(entry.result.clone()),
+                    bounds: row.translate(0, layout.viewport.y - offset),
+                    state: State {
+                        enabled: true,
+                        focused: self.focus_order.focused() == Some(3000 + index as u64),
+                        ..State::default()
+                    },
+                    actions: vec![Action::Focus, Action::Activate],
+                });
+            }
+        } else {
+            let keypad = keypad_layout(self.size.w, self.size.h);
+            nodes.push(Node {
+                id: 2,
+                parent: Some(root),
+                role: Role::StaticText,
+                name: "Expression".into(),
+                value: Some(self.expr.clone()),
+                bounds: keypad.display,
+                state: State::default(),
+                actions: vec![],
+            });
+            nodes.push(Node {
+                id: 3,
+                parent: Some(root),
+                role: Role::StaticText,
+                name: if self.error.is_some() { "Error" } else { "Result" }.into(),
+                value: Some(self.preview.clone()),
+                bounds: keypad.display,
+                state: State::default(),
+                actions: vec![],
+            });
+            nodes.push(Node {
+                id: 4,
+                parent: Some(root),
+                role: Role::Button,
+                name: "Calculation history".into(),
+                value: None,
+                bounds: history_btn_rect(self.size.w),
+                state: State {
+                    enabled: true,
+                    focused: self.focus_order.focused() == Some(4),
+                    ..State::default()
+                },
+                actions: vec![Action::Focus, Action::Activate],
+            });
+            for (index, key) in keypad.keys.iter().enumerate() {
+                let name = match key.kind {
+                    KeyKind::Digit(digit) => format!("Digit {digit}"),
+                    KeyKind::Dot => "Decimal point".into(),
+                    KeyKind::Percent => "Percent".into(),
+                    KeyKind::Negate => "Change sign".into(),
+                    KeyKind::Clear => "Clear".into(),
+                    KeyKind::Backspace => "Backspace".into(),
+                    KeyKind::Op(op) => match op {
+                        model::Op::Add => "Add".into(),
+                        model::Op::Sub => "Subtract".into(),
+                        model::Op::Mul => "Multiply".into(),
+                        model::Op::Div => "Divide".into(),
+                    },
+                    KeyKind::Equals => "Equals".into(),
+                };
+                let id = 1000 + index as u64;
+                nodes.push(Node {
+                    id,
+                    parent: Some(root),
+                    role: Role::Button,
+                    name,
+                    value: None,
+                    bounds: key.rect,
+                    state: State {
+                        enabled: true,
+                        focused: self.focus_order.focused() == Some(id),
+                        ..State::default()
+                    },
+                    actions: vec![Action::Focus, Action::Activate],
+                });
+            }
+        }
+        Some(AccessibilitySnapshot { root, nodes })
+    }
+
+    fn handle_accessibility_action(
+        &mut self,
+        target_node: u64,
+        action: rabbiz_app_kit::AccessibleAction,
+        _ti: &TextInputCtl,
+    ) -> AppFrame {
+        self.apply_accessibility_action(target_node, action)
+    }
+
+    fn take_minimize_request(&mut self) -> bool {
+        std::mem::take(&mut self.minimize_pending)
+    }
 }
 
 fn main() {
@@ -524,6 +798,74 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calculator_accessibility_tree_labels_keypad_and_history_surface() {
+        let app = CalcApp::new();
+        let tree = app.accessibility_snapshot().expect("semantic snapshot");
+        assert_eq!(tree.validate(), Ok(()));
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .filter(|node| node.role == rabbiz_app_kit::AccessibleRole::Button)
+                .count(),
+            21
+        );
+        assert!(tree.nodes.iter().any(|node| node.name == "Digit 7"));
+        assert!(tree.nodes.iter().any(|node| node.name == "Calculation history"));
+    }
+
+    #[test]
+    fn tab_focus_has_visible_ring_and_enter_activates_key() {
+        let mut h = rabbiz_app_kit::TestHarness::new(CalcApp::new());
+        h.state_mut().expr = "123".into();
+        h.state_mut().recalc();
+        let before = h.render();
+        h.send(AppEvent::Key {
+            keysym: 0xff09,
+            utf8: None,
+        });
+        assert_eq!(h.state().focus_order.focused(), Some(4));
+        assert_ne!(before.data, h.render().data, "focus ring is visible");
+        h.send(AppEvent::Key {
+            keysym: 0xff09,
+            utf8: None,
+        });
+        assert_eq!(h.state().focus_order.focused(), Some(1000));
+        h.send(AppEvent::Key {
+            keysym: 0xff0d,
+            utf8: None,
+        });
+        assert!(h.state().expr.is_empty());
+    }
+
+    #[test]
+    fn screen_reader_activation_uses_current_nodes_and_can_dismiss_history() {
+        let mut app = CalcApp::new();
+        let ti = TextInputCtl::headless();
+        let tree = app.accessibility_snapshot().unwrap();
+        let seven = tree.nodes.iter().find(|node| node.name == "Digit 7").unwrap();
+        assert!(app
+            .handle_accessibility_action(
+                seven.id,
+                rabbiz_app_kit::AccessibleAction::Activate,
+                &ti,
+            )
+            .dirty);
+        assert_eq!(app.expr, "7");
+
+        app.open_history();
+        let tree = app.accessibility_snapshot().unwrap();
+        assert!(tree.validate().is_ok());
+        assert!(tree.nodes.iter().any(|node| node.role == rabbiz_app_kit::AccessibleRole::Dialog));
+        assert!(app
+            .handle_accessibility_action(2, rabbiz_app_kit::AccessibleAction::Dismiss, &ti)
+            .dirty);
+        assert!(!app.history_open);
+        assert!(!app
+            .handle_accessibility_action(999_999, rabbiz_app_kit::AccessibleAction::Activate, &ti)
+            .dirty);
+    }
 
     #[test]
     fn app_state_smoke() {
@@ -571,6 +913,27 @@ mod tests {
         assert_ne!(initial_px.data, after_px.data);
     }
 
+    #[test]
+    fn touch_cancel_clears_press_without_activation() {
+        let mut h = rabbiz_app_kit::TestHarness::new(CalcApp::new());
+        let layout = keypad_layout(720, 1600);
+        let key = layout
+            .keys
+            .iter()
+            .find(|k| k.label == "7")
+            .expect("digit key");
+        let pos = key.rect.center();
+
+        h.send(AppEvent::TouchDown { id: 3, pos });
+        assert!(h.state().pressed.is_some());
+        assert!(h.cancel_touch(99).is_none(), "inactive ids are ignored");
+        assert!(h.state().pressed.is_some(), "wrong finger must not cancel");
+        assert!(h.cancel_touch(3).is_some());
+        assert_eq!(h.state().pressed, None);
+        assert_eq!(h.state().expr, "");
+        assert_eq!(h.state().preview, "0");
+    }
+
     /// Evidence screenshots: renders the main screens to
     /// `/tmp/rabbiz-shots/calculator-<tag>-<state>.png`. `SHOT_TAG` selects
     /// the filename tag (`before`/`after`); defaults to `current`.
@@ -604,5 +967,32 @@ mod tests {
         h.settle(60, Duration::from_millis(16));
         h.save_png(&dir.join(format!("calculator-{tag}-history.png")))
             .expect("save history");
+    }
+
+
+}
+
+
+#[cfg(test)]
+mod semantic_back_regression_tests {
+    use super::*;
+    use rabbiz_app_kit::TestHarness;
+
+    #[test]
+    fn back_closes_history_then_minimizes_without_clearing() {
+        let mut h = TestHarness::new(CalcApp::new());
+        h.type_text("7+5");
+        h.type_text("=");
+        h.state_mut().open_history();
+
+        h.back();
+        assert!(!h.state().history_open);
+        assert!(!h.minimize_requested());
+        assert_eq!(h.state().expr, "12");
+
+        h.back();
+        assert!(h.minimize_requested());
+        assert!(!h.quit_requested());
+        assert_eq!(h.state().expr, "12");
     }
 }

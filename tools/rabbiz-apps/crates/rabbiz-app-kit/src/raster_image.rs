@@ -52,11 +52,16 @@ fn svg_for(path: &Path, w: i32, h: i32, fit: Fit) -> Result<String, String> {
     use std::io::Read;
     const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
     let file = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
-    if !file.metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX_SOURCE_BYTES) {
+    if !file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= MAX_SOURCE_BYTES)
+    {
         return Err("unsupported image size".to_string());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_SOURCE_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("read {}: {e}", path.display()))?;
+    file.take(MAX_SOURCE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
     if bytes.len() as u64 > MAX_SOURCE_BYTES {
         return Err("unsupported image size".to_string());
     }

@@ -49,8 +49,18 @@ Line-delimited JSON request/response (`\n`-terminated, max 16 KiB per message):
   "screen": "home",
   "locked": false,
   "output": {"w": 720, "h": 1600},
+  "native_output": {"w": 720, "h": 1600},
   "insets": {"ime_bottom": 0},
-  "windows": [{"app_id": "org.kde.kalk", "focused": false}]
+  "windows": [{"app_id": "org.kde.kalk", "focused": false}],
+  "orientation": "portrait",
+  "auto_rotate": true,
+  "desktop_mode": false,
+  "form_factor": "handset",
+  "immersive": false,
+  "theme_mode": "light",
+  "panel": "",
+  "notification_count": 0,
+  "language": "en"
 }}
 ```
 

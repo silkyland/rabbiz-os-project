@@ -155,7 +155,11 @@ pub fn render(size: Size, theme: &Theme, model: &TaskbarModel<'_>) -> Pixels {
             let pill = Rect::new(local.x + 12, local.y + local.h - 3, local.w - 24, 2);
             c.fill_rect(pill, theme.accent);
         }
-        let ink = if app.minimized { theme.text2 } else { theme.text };
+        let ink = if app.minimized {
+            theme.text2
+        } else {
+            theme.text
+        };
         chrome::draw(
             &mut c,
             app.label,
