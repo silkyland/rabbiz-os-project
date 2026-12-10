@@ -1,1 +1,2 @@
 obj-m += a21s_cam_probe.o
+obj-m += a21s_csis.o
