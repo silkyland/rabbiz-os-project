@@ -197,7 +197,7 @@ pub fn default_catalog_items() -> Vec<CatalogItem> {
             id: "rabbiz-de-wayland-compositor".into(),
             name: "RabbizOS Desktop Environment (rabbiz-de + OSK)".into(),
             version: "0.1.0 -> 0.2.0".into(),
-            summary: "14-crate Rust Smithay compositor, 60 FPS morphs, Thai/EN keyboard & Paravirtual bridge".into(),
+            summary: "Rust Smithay compositor, spring-animated morphs, Thai/EN keyboard & Paravirtual bridge".into(),
             source: PackageSource::LinuxPatch,
             size_label: "12.8 MB".into(),
             installed: true,

@@ -1,4 +1,6 @@
-# Galaxy A21s (`SM-A217F`) SteamOS ARM64 Session & Benchmark Results (`M3-R1`)
+# Galaxy A21s (`SM-A217F`) Native Linux Steam Client Experiment & GPU Benchmarks (`M3-R1`)
+
+> Historical experiment only: native ARM64 Steam Big Picture UI rendered in Weston, but no game rendered successfully. This does not represent current A21s Steam support.
 
 - **Device:** Samsung Galaxy A21s (`SM-A217F`), Exynos 850 (8x Cortex-A55), Mali-G52 MC1, `2826 MiB` RAM + `6921 MiB` Swap (`zram0` zstd + `4 GiB` `/swapfile`)
 - **Kernel:** `7.3.0-g14a425b3a7dc #3 SMP PREEMPT_DYNAMIC aarch64 GNU/Linux` (`CONFIG_BINFMT_MISC=y`, `CONFIG_ZRAM=y`, `CONFIG_ZRAM_BACKEND_ZSTD=y`)

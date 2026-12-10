@@ -3,9 +3,11 @@
 > Maintained by deep-plan-ingest from [PLAN.md](PLAN.md) and verified implementation up to commit `cc6eb14`. Last ingested: 2026-11-14.
 > Facts carry citations; if a citation no longer matches the code, re-verify before relying on it.
 
+> This is a historical architecture snapshot. A21s Steam client integration is not current support; its Big Picture UI was verified, but no game rendered. Current status and the separate Muyu port plan are in [ROADMAP.md](../ROADMAP.md).
+
 ## System overview
 
-**RabbizOS** (checkout: `android-arm-linux`) boots **Native Mainline Linux (`7.3.0`) + Arch Linux ARM64 + SteamOS (`steam -gamepadui`)** directly on unlocked Samsung Galaxy A21s (`SM-A217F`, Exynos 850 / `S5E3830`) hardware with zero Android runtime.
+**RabbizOS** (checkout: `android-arm-linux`) boots **Native Mainline Linux (`7.3.0`) + Arch Linux ARM64** directly on unlocked Samsung Galaxy A21s (`SM-A217F`, Exynos 850 / `S5E3830`) hardware with zero Android runtime.
 
 ```text
 Samsung S-Boot (BL1/BL2, locked by e-fuse)
@@ -122,7 +124,8 @@ Invariants:
 - **Why:** Settings edits state the shell owns (appearance contract, Wi-Fi/BT panel, session switch); `plasma-settings` KCMs expect Plasma daemons we do not run (unverified — spike S2). Disk ~99 % full forbids carrying two toolkits.
 - **Rejected:** replacing Settings outright (breaks the contract); GTK/Qt mix (disk).
 
-### 8. Steam is an ordinary desktop app, not a session — **nested Weston; Big Picture verified, game frames open** (2026-11-16)
+### 8. Historical A21s Steam integration — **nested Weston; Big Picture verified, game rendering failed** (2026-11-16)
+- **Status:** Archived. Big Picture rendered, but the game itself stayed black inside nested Weston; this integration is not current A21s support.
 - **Decision (D4):** Steam launches like any app: `a21s-steam` runs `weston --backend=wayland --renderer=pixman --fullscreen --shell=kiosk --xwayland` as ONE labwc toplevel and the native ARM64 Steam client inside it (`dbus-run-session`, `-gamepadui`, CEF GPU off).
 - **Why not the obvious ways (device evidence):** Steam on labwc's XWayland dies (`DRM_IOCTL_MODE_CREATE_DUMB failed: Permission denied`); `gamescope` nested: `vulkan: failed to find physical device`; the old `steam` shim ran `rabbiz-session-switch steamos`, which stops the phone session.
 - **Verified 2026-11-16 (second session, launched via `ipc call launcher launch steam`, captured with grim):** Big Picture home renders, logged in, with online content (What's New / Friends / Trending) after ~2 min; a `a21s-touch` tap on a game tile opens that game's page, so touch reaches the nested compositor; `steam://rungameid/433950` logs "Adding process for gameID 433950", creates the Proton prefix and runs FEX + `winedevice.exe`; `steam -shutdown` removes Steam and Weston in <=14 s; RAM 82 MB free / 547 MB available at Big Picture, 100-120 MB free during the game attempt; the starting-window morph releases as before.

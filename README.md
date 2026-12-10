@@ -6,18 +6,18 @@
 >
 > RabbizOS is at its earliest stage. Expect rough edges, missing pieces, things that
 > break, and decisions that will change. It boots and runs on real phone hardware today,
-> and includes a full **60 FPS ARM64 Linux Emulator & Multi-Language SDK** so anyone can
+> and includes an interactive **ARM64 Linux Emulator & Multi-Language SDK** so anyone can
 > build and test apps on macOS, Linux, or Windows without a physical phone. It is **not**
 > a daily-driver system yet. That is exactly why we are opening the project to contributors
 > now — come and shape it from the start. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 **An Arch Linux ARM–based mobile Linux system, native Rust Wayland Desktop Environment (`rabbiz-de`), Application Suite (`rabbiz-apps`), and Developer SDK & Emulator (`rabbiz-sdk`), by Devded.**
 
-RabbizOS brings **bare-metal Native Mainline Linux (`7.3.0`)** to phones and tablets with zero Android runtime, zero Termux, and zero proot. It features its own 14-crate Rust Wayland compositor (`rabbiz-de`), 12 native Rust mobile applications (`rabbiz-apps`), an EN/TH Wayland on-screen keyboard (`rabbiz-osk`), a multi-language Application SDK (`rabbiz-sdk`), a live 60 FPS ARM64 Linux Emulator (`rabbiz-emu-viewer`), and a native macOS screen-sharing companion (**Rabbiz Mirror**).
+RabbizOS brings **bare-metal Native Mainline Linux (`7.3.0`)** to phones and tablets with zero Android runtime, zero Termux, and zero proot. It features its own Rust Wayland compositor (`rabbiz-de`), a suite of native Rust mobile applications (`rabbiz-apps`), an EN/TH Wayland on-screen keyboard (`rabbiz-osk`), a multi-language Application SDK (`rabbiz-sdk`), an interactive ARM64 Linux Emulator (`rabbiz-emu-viewer`), and a native macOS screen-sharing companion (**Rabbiz Mirror**).
 
 - **Primary Device (Phase 1):** Samsung Galaxy A21s (`SM-A217F`, Exynos 850 / `S5E3830`, 3 GB RAM) — **Booting & Working on Bare Metal**
 - **Secondary Device (Phase 2):** Xiaomi Pad 7 Pro (`muyu`, Snapdragon 8s Gen 3 / `SM8635`) — **Planned**
-- **Desktop Emulator & SDK (`rabbiz-emu`):** macOS (Apple Silicon / Intel), Linux, Windows — **Working (60 FPS Paravirtual ARM64 Linux)**
+- **Desktop Emulator & SDK (`rabbiz-emu`):** macOS (Apple Silicon / Intel), Linux, Windows — **Working (Paravirtual ARM64 Linux; 60 Hz virtual output)**
 
 > ## ⚠️ Disclaimer — use entirely at your own risk
 >
@@ -61,14 +61,14 @@ Donations are optional and do not buy priority on issues or pull requests.
 ## System Highlights
 
 ### 1. Native Rust Desktop Environment (`tools/rabbiz-de/`)
-A 14-crate touch-first Wayland compositor and shell built on Smithay, `tiny-skia`, and `cosmic-text` with a strict one-way dependency graph (`python3 tools/rabbiz-de/scripts/check_seams.py`):
+A touch-first Rust Wayland compositor and shell built on Smithay, `tiny-skia`, and `cosmic-text` with a strict one-way dependency graph (`python3 tools/rabbiz-de/scripts/check_seams.py`):
 - **Frozen Core Contract (`de-api` v1.1):** Geometries (`Point`, `Rect`, `Size`, `Insets`), premultiplied RGBA8 `Pixels`, `DisplayArea` z-order bands, and IPC contracts.
 - **Plum / Copper / Warm Cream Design System (`de-design`):** Shared tokens (`tokens::LIGHT`, `tokens::DARK`), spring physics (`Spring`, `PullModel`, `GestureTracker`), and typography scales.
-- **Full Mobile Shell (`de-ui` + `de-core`):** `~/Desktop` icon grid & 5-slot dock, spring-animated App Drawer, Search, Recents carousel with live surface thumbnails, One UI–style Quick Settings & Notification Shade, Keyguard (PIN/swipe lock screen),Heads-Up Notifications (HUN), and 60 FPS launch/close morph transitions.
+- **Full Mobile Shell (`de-ui` + `de-core`):** `~/Desktop` icon grid & 5-slot dock, spring-animated App Drawer, Search, Recents carousel with live surface thumbnails, One UI–style Quick Settings & Notification Shade, Keyguard (PIN/swipe lock screen), Heads-Up Notifications (HUN), and spring-animated launch/close morph transitions.
 - **Dual Backend (`--backend=drm|virtual`):** Runs directly on KMS/DRM + `libinput` + `libseat` on phone hardware, or headless/virtual over TCP (`--emu-listen`, `--ctl-listen`) inside the RabbizOS Emulator.
 
 ### 2. First-Party Native Rust Apps (`tools/rabbiz-apps/` & `tools/rabbiz-osk/`)
-All 13 built-in apps plus the session keyboard are pure Rust Wayland clients sharing `rabbiz-app-kit` (`wl_shm` + `xdg_toplevel` + `zwp_text_input_v3` + built-in MCP server):
+The built-in apps are pure Rust Wayland clients sharing `rabbiz-app-kit` (`wl_shm` + `xdg_toplevel` + `zwp_text_input_v3` + built-in MCP server). The session keyboard is a separate Rust Wayland layer-shell client using `zwp_input_method_v2`:
 
 | App | Crate / Binary | Description |
 |---|---|---|
@@ -82,6 +82,7 @@ All 13 built-in apps plus the session keyboard are pure Rust Wayland clients sha
 | **PDF Reader** | `rabbiz-pdf` | Document viewer, page navigation, zoom, table of contents |
 | **Phone** | `rabbiz-dialer` | Keypad, call log, speed dial, in-call screen |
 | **Photos** | `rabbiz-photos` | Media grid, lightbox viewer, metadata inspector |
+| **Search** | `rabbiz-search` | Launcher app search and web search |
 | **Settings** | `rabbiz-settings` | Wi-Fi, Bluetooth, Display, Sound, Battery, Appearance, About |
 | **Store & Updates** | `rabbiz-store` | Linux kernel/DTB/driver patch updater + Flatpak, Paru (AUR), and Featured app store |
 | **Terminal** | `rabbiz-terminal` | VT100/ANSI terminal emulator with touch shortcut bar |
@@ -91,7 +92,7 @@ All 13 built-in apps plus the session keyboard are pure Rust Wayland clients sha
 Build, debug, and package RabbizOS apps on **macOS, Linux, or Windows** without physical phone hardware:
 - **3-Tier Emulation Architecture:**
   - **Tier 1 — Instant Host Simulator (`--sim`):** Run any `rabbiz-app-kit` or `rabbiz-sdk` app directly as a native macOS/Linux/Windows window (`winit` + `softbuffer`) in `< 1 s` with hotkeys (`Cmd+L` Light/Dark, `Cmd+K` OSK inset, `Cmd+R` Rotate, `Cmd+S` Screenshot).
-  - **Tier 2 — Live ARM64 Linux Emulator (`rabbiz-emu-viewer`):** Runs the real ARM64 Linux `rabbiz-de --backend=virtual`, `rabbiz-osk`, and all 12 compiled Linux `rabbiz-apps` in the background while bridging **Host OS Paravirtual Drivers** (1:1 Retina `720×1600` 60Hz `RAW_IF_NEWER` display stream, host mouse/trackpad/keyboard input, macOS `pmset` / Linux `power_supply` battery & AC status, and host network status) alongside a 16-button Studio Dock.
+  - **Tier 2 — Live ARM64 Linux Emulator (`rabbiz-emu-viewer`):** Runs ARM64 Linux `rabbiz-de --backend=virtual`, `rabbiz-osk`, and first-party `rabbiz-apps` in the background while bridging **Host OS Paravirtual Drivers** (1:1 Retina `720×1600` 60 Hz `RAW_IF_NEWER` display stream, host mouse/trackpad/keyboard input, macOS `pmset` / Linux `power_supply` battery & AC status, and host network status) alongside a 16-button Studio Dock.
   - **Tier 3 — Full OS QEMU VM (`rabbiz emu vm`):** Boots a full Arch Linux ARM64 + Mainline Linux `7.3.0` disk image (`scripts/build_emu_image.sh`) under `qemu-system-aarch64` with `hvf`/`kvm` acceleration.
 - **6 Language Templates in SDK v1 (`rabbiz new --template <tpl>`):**
   - **Rust (`rust`):** Native `rabbiz-sdk` (`RabbizApp` trait, widgets, intents, atomic JSON storage, `TestHarness<S>`).
@@ -107,14 +108,14 @@ Build, debug, and package RabbizOS apps on **macOS, Linux, or Windows** without 
   <img src="assets/screenshots/rabbizos-emulator-calculator.png" width="24%" alt="RabbizOS Emulator — Native Rust Calculator App">
   <img src="assets/screenshots/rabbizos-emulator-settings.png" width="24%" alt="RabbizOS Emulator — Native Rust Settings App">
 </p>
-<p align="center"><em>Live 60 FPS ARM64 Linux Emulator (<code>rabbiz-emu-viewer</code>) running <code>rabbiz-de --backend=virtual</code>, <code>rabbiz-store</code>, <code>rabbiz-calculator</code>, and <code>rabbiz-settings</code> driven by Host OS Paravirtual Drivers.</em></p>
+<p align="center"><em>Interactive ARM64 Linux Emulator (<code>rabbiz-emu-viewer</code>) running <code>rabbiz-de --backend=virtual</code>, <code>rabbiz-store</code>, <code>rabbiz-calculator</code>, and <code>rabbiz-settings</code> driven by Host OS Paravirtual Drivers.</em></p>
 
 ---
 
 ## Quick Start: Run the Emulator & Build an App (No Phone Required)
 
-### 1. Launch the Live 60 FPS ARM64 Linux Emulator
-On macOS, build and open the native **`RabbizOS Emulator.app`** bundle (or run `rabbiz-emu-viewer` directly). It automatically boots the background ARM64 Linux container (`rabbiz-emu-live`) with all 12 native apps and `rabbiz-osk` staged:
+### 1. Launch the Live ARM64 Linux Emulator
+On macOS, build and open the native **`RabbizOS Emulator.app`** bundle (or run `rabbiz-emu-viewer` directly). It automatically boots the background ARM64 Linux container (`rabbiz-emu-live`) with the native apps and `rabbiz-osk` staged:
 
 ```bash
 # Option A: Build & launch the macOS app bundle ("dist/RabbizOS Emulator.app")
@@ -160,7 +161,7 @@ See **[docs/SDK.md](docs/SDK.md)** and **[docs/EMULATOR.md](docs/EMULATOR.md)** 
 | **Kernel** | Working | Mainline Linux `7.3.0` (`exynos850-a217f.dts`) |
 | **Display & Touch** | Working | `decon` + `dsi` (`syna,td4150-panel`, `720×1600` 60 Hz) + `ovt,td4150` SPI touch + sysfs backlight (`0–255` DCS `0x51`) |
 | **GPU (3D / Vulkan)** | Working | Mali-G52 (`panfrost` + Mesa `panvk`, `/dev/dri/renderD128`, CMA leak guard `dumb-destroy.so`) |
-| **Desktop Environment** | Working | `rabbiz-de` (native Rust Wayland compositor) + `rabbiz-osk` (EN/TH keyboard) + 12 native Rust `rabbiz-apps` |
+| **Desktop Environment** | Working in emulator; not A21s default | `rabbiz-de` (native Rust Wayland compositor), `rabbiz-osk` (EN/TH keyboard), and native Rust `rabbiz-apps`; A21s still defaults to labwc until M6-T7 in [DE-PLAN](docs/DE-PLAN.md) is accepted |
 | **USB Networking** | Working | USB-C RNDIS (`usb0`, `172.16.42.1/24` via `systemd-networkd`) |
 | **Wi-Fi (`wlan0`)** | Working | Out-of-tree SCSC WLBT (`scsc_platform_mif`, `scsc_mx`, `scsc_wlan`) + `NetworkManager` |
 | **Bluetooth (`hci0`)** | Working | Ported `scsc_bt.ko` (`h4_recv_skb` BlueZ H4 + `rfkill`) + kernel HID/UHID BLE gamepad stack |
@@ -182,10 +183,10 @@ See **[docs/SDK.md](docs/SDK.md)** and **[docs/EMULATOR.md](docs/EMULATOR.md)** 
 │   ├── scsc/                      # SCSC Maxwell WLBT (MIF, MX, WLAN, BlueZ H4 BT)
 │   └── abox/                      # Exynos 850 ABOX Calliope DSP, SMA1303 amp, AUD3004X, S2MPU12
 ├── tools/
-│   ├── rabbiz-de/                 # 14-crate native Rust Wayland compositor & mobile shell (rabbiz-de)
-│   ├── rabbiz-apps/               # 12 first-party native Rust mobile apps + rabbiz-app-kit
+│   ├── rabbiz-de/                 # Native Rust Wayland compositor & mobile shell (14 workspace packages incl. smoke tests)
+│   ├── rabbiz-apps/               # First-party native Rust mobile apps + rabbiz-app-kit
 │   ├── rabbiz-osk/                # Native Rust Wayland on-screen keyboard (EN/TH, zwp_input_method_v2)
-│   ├── rabbiz-sdk/                # Multi-language SDK (Rust/C/WASM/Flutter), .rbz packager, CLI & 60Hz Emulator
+│   ├── rabbiz-sdk/                # Multi-language SDK (Rust/C/WASM/Flutter), .rbz packager, CLI & 60 Hz virtual display
 │   └── rabbiz-mirror/             # Native macOS screen-mirror companion for physical phones (Swift/AppKit, RFB)
 ├── rootfs-overlay/                # systemd units, .desktop launchers, hicolor SVG icons, udev & polkit rules
 ├── shell/                         # QML reference modules & Node.js seam/layout unit tests
@@ -234,13 +235,13 @@ Details: **[docs/rabbiz-mirror.md](docs/rabbiz-mirror.md)**.
 # Run repo-wide shell seam, Rust workspace, and QML/JS checks
 ./scripts/check.sh
 
-# Verify rabbiz-de 14-crate one-way dependency graph
+# Verify rabbiz-de workspace one-way dependency graph
 python3 tools/rabbiz-de/scripts/check_seams.py
 
 # Run all SDK, C ABI, WASM sandbox, Flutter embedder, .rbz packager & Emulator tests
 cargo test --manifest-path tools/rabbiz-sdk/Cargo.toml --workspace
 
-# Run all 12 first-party app & rabbiz-app-kit tests
+# Run the first-party app & rabbiz-app-kit tests
 cargo test --manifest-path tools/rabbiz-apps/Cargo.toml --workspace
 ```
 

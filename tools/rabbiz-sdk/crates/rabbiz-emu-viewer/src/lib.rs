@@ -1,7 +1,7 @@
 //! Host Emulator Viewer (`rabbiz-emu-viewer`) & Host Paravirtual Driver Bridge for RabbizOS.
 //!
 //! Runs a real ARM64 Linux guest environment in the background (`rabbiz-de --backend=virtual`
-//! + `rabbiz-osk` + all 12 compiled Linux `rabbiz-apps`) while driving Display, Touch/Input,
+//! + `rabbiz-osk` + compiled first-party Linux apps) while driving Display, Touch/Input,
 //! Power/Battery, Network, and Audio from the Host OS (macOS, Linux, Windows).
 
 #![forbid(unsafe_code)]
@@ -1165,7 +1165,7 @@ impl ViewerState {
     }
 
     /// Render the complete viewer window (1:1 phone bezel + phone screen + 320 px studio dock),
-    /// reusing the cached studio dock & phone bezel so 60 FPS frame updates only blit the screen!
+    /// Reuses the cached studio dock and phone bezel so each frame only needs to update the screen.
     #[must_use]
     pub fn render_viewer_frame(&self) -> Pixels {
         let layout = self.layout();

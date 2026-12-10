@@ -1,8 +1,10 @@
 # Desktop shell rewrite — plan (M7 v2)
 
+> **Archived QML-shell plan:** This describes the former `shell/` prototype and its `labwc` + Quickshell architecture. The current native Rust DE plan is [DE-PLAN.md](DE-PLAN.md); this document is retained as design history.
+
 The public system name is **RabbizOS**; `rabbiz-shell` and `Rabbiz.*` are the implementation names. Brand assets: [BRAND.md](BRAND.md).
 
-> Status: **proposed**, branch `feat/desktop-shell-rewrite`. Decisions below marked **D#** were
+> Status: **archived**. This plan was developed on the now-removed `feat/desktop-shell-rewrite` branch. Decisions below marked **D#** were
 > answered by the owner on 2026-11-16; everything marked **H#** is a hypothesis to prove on the
 > device. Nothing in this file has been run on hardware yet (device was offline when it was written).
 
@@ -14,7 +16,7 @@ The public system name is **RabbizOS**; `rabbiz-shell` and `Rabbiz.*` are the im
 4. The first screen is a **real desktop**.
 
 Answers: **D1** home = a *touch-first desktop* (wallpaper, icons/widgets, dock, drawer, real windows),
-inputs in priority order **touch → mouse/keyboard → gamepad**. **D3** (2026-11-16) Xiaomi Pad 7 Pro is *not planned now*. **D4** Steam is an ordinary app inside the desktop, not a separate session (**solved with nested Weston — ADR-8**). **D5** (2026-11-16) we may wrap/override app looks with our own theme, and `Rabbiz.Theme` may be rewritten from scratch. **D2** replace all home-grown QML apps
+inputs in priority order **touch → mouse/keyboard → gamepad**. **D3** (2026-11-16) Xiaomi Pad 7 Pro desktop-shell support was *not planned then*; this was a desktop-shell scope decision, not a cancellation of the separate future native Linux device-port plan tracked as M4 in [ROADMAP.md](../ROADMAP.md). **D4** Steam is an ordinary app inside the desktop, not a separate session (**solved with nested Weston — ADR-8**). **D5** (2026-11-16) we may wrap/override app looks with our own theme, and `Rabbiz.Theme` may be rewritten from scratch. **D2** replace all home-grown QML apps
 with real Linux apps.
 
 ## 2. Where the current code disagrees with the request (evidence)

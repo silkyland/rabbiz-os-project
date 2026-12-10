@@ -1,7 +1,7 @@
 //! Real package-manager & system-updater backends for `rabbiz-store`.
 //!
 //! Runs real commands on a background worker thread so the Wayland UI stays
-//! 60 FPS:
+//! responsive:
 //! - Arch Linux ARM: `paru` / `pacman` + `flatpak` + `rabbiz-updater`
 //! - Debian ARM64 container (`rabbiz-emu-live`): `apt-get` + `flatpak` + `git`
 //! - First-party `.rbz` / curated apps: installs `.desktop` + SVG icon into

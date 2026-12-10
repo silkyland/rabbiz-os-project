@@ -14,7 +14,7 @@ Mobile Linux development involves three distinct feedback loops: single-app UI i
 | Tier | Name | Startup | What Runs | Primary Use Case |
 |---|---|---|---|---|
 | **Tier 1** | **Native Host App Simulator** | `< 0.5 s` | Single app natively on macOS/Linux via `winit` + `softbuffer` (`host_window.rs`) or headless `TestHarness` | Fast app UI iteration, Thai IME testing, Light/Dark theme toggle, L0 golden pixel tests |
-| **Tier 2** | **Full DE Wayland Emulator** | `~1–2 s` | Real `rabbiz-de --backend=virtual`, real `rabbiz-osk`, all 12 `rabbiz-apps`, `dbus-daemon`, streamed to `rabbiz-emu-viewer` | Home/Recents/Shade touch gestures, multi-window morphs, notifications/HUN, `.rbz` hot-install, MCP agent runs |
+| **Tier 2** | **Full DE Wayland Emulator** | `~1–2 s` | Real `rabbiz-de --backend=virtual`, real `rabbiz-osk`, first-party apps staged in the emulator image, `dbus-daemon`, streamed to `rabbiz-emu-viewer` | Home/Recents/Shade touch gestures, multi-window morphs, notifications/HUN, `.rbz` hot-install, MCP agent runs |
 | **Tier 3** | **Full System VM** | `~6–12 s` | Full Arch Linux ARM64 guest via QEMU (`hvf`/`kvm`) or `vfkit` with `virtio-gpu-pci`, `systemd --user`, `cgroup.freeze`, `polkit`, `libseat` | Testing `systemd --user` transient app scopes, `cgroup.freeze`, `systemd-oomd`, `polkit` rules, and DRM/KMS boot |
 
 ---
@@ -75,7 +75,7 @@ While a Tier 1 simulator window is focused:
 
 ## 3. Tier 2 — Full DE Wayland Emulator (`~1–2 s`)
 
-Tier 2 boots the real **RabbizOS Desktop Environment (`rabbiz-de`)** using `OutputBackend::Virtual`, launching real Wayland clients (`rabbiz-osk`, all 12 first-party apps, and third-party GTK/Qt apps) and streaming zstd-compressed dirty rectangles over `rabbiz-emu-proto` to the host `rabbiz-emu-viewer`.
+Tier 2 boots the real **RabbizOS Desktop Environment (`rabbiz-de`)** using `OutputBackend::Virtual`, launching real Wayland clients (`rabbiz-osk`, first-party apps staged in the emulator image, and third-party GTK/Qt apps) and streaming zstd-compressed dirty rectangles over `rabbiz-emu-proto` to the host `rabbiz-emu-viewer`.
 
 ### 3.1 Starting Tier 2
 
@@ -112,7 +112,7 @@ rabbiz-de run \
 
 On Apple Silicon Macs (`arm64`), `tools/rabbiz-sdk/Dockerfile.emu` (`rabbiz-emu-runtime:arm64`) runs `aarch64-unknown-linux-gnu` binaries directly on the Apple M-series CPU via Linux virtualization without QEMU CPU instruction translation:
 - Boots to the lock screen or home screen in `~1–2 seconds`.
-- Bundles `rabbiz-de`, `rabbiz-osk`, all 12 `rabbiz-apps`, `dbus-daemon`, `llvmpipe`, `Noto Sans`, `Noto Sans Thai`, and `Material Symbols Rounded`.
+- Bundles `rabbiz-de`, `rabbiz-osk`, first-party apps staged in the emulator image, `dbus-daemon`, `llvmpipe`, `Noto Sans`, `Noto Sans Thai`, and `Material Symbols Rounded`.
 - Exports `RABBIZ_FORCE_SOFTWARE=1`, `LIBGL_ALWAYS_SOFTWARE=1`, and `QT_QUICK_BACKEND=software` so all clients submit `wl_shm` buffers compatible with `PixmanRenderer`.
 
 ### 3.4 Host Viewer (`rabbiz-emu-viewer`)

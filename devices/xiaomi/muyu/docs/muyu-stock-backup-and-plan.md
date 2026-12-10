@@ -42,7 +42,7 @@ This will dump device-unique calibration/EFS partitions (`persist`, `modemst1`, 
 
 ## 3. Phase 2 Porting Plan (`M4 (R1)`)
 
-References: [ROADMAP.md](../../../../ROADMAP.md#L34-L39), [docs/PLAN.md](../../../../docs/PLAN.md#L119-L125).
+References: [ROADMAP.md](../../../../ROADMAP.md), [docs/PLAN.md](../../../../docs/PLAN.md#L122-L128).
 
 1. **Step 0 — Stock ROM & Device Metadata Backup (Done)**
    - Captured `getprop` / `by-name` metadata and verified official `OS3.0.303.0.WOYMIXM` Fastboot `.tgz` locally.
@@ -53,7 +53,7 @@ References: [ROADMAP.md](../../../../ROADMAP.md#L34-L39), [docs/PLAN.md](../../.
    - **Note:** Unlocking wipes userdata.
    - Immediately after unlock + temporary root (e.g., Magisk-patched `init_boot` from the backed-up `.tgz`), run `./scripts/backup_muyu_stock.sh` to dump `persist` and EFS partitions.
 4. **Step 3 — Native Linux / `Zaviya` Bring-up (`M4-R1-T2`)**
-   - Port/adapt `hashtagbasit/Zaviya` kernel/DTB/Turnip stack for `SM8635` (`muyu`).
+   - Port/adapt `hashtagbasit/Zaviya` kernel/DTB/Turnip stack and planned Steam/FEX/Proton userspace for `SM8635` (`muyu`); no prebuilt `muyu` image exists yet.
    - Test boot via `fastboot boot` (non-destructive) before flashing `boot_a`/`boot_b` or `vendor_boot`.
 5. **Step 4 — Stock Recovery / Unbrick Path**
    - Extract `backups/xiaomi-pad-7-pro/stock-rom/muyu_global_images_OS3.0.303.0.WOYMIXM_20260625.0000.00_16.0_global_59ef5e03ea.tgz` and flash via `flash_all.sh` (or `flash_all_except_storage.sh`) in Fastboot mode (`Vol- + Power`).
@@ -71,6 +71,6 @@ References: [ROADMAP.md](../../../../ROADMAP.md#L34-L39), [docs/PLAN.md](../../.
 3. **Mainline Linux / Nura (formerly postmarketOS) Status:**
    - Nura Wiki (`nura.eco`) tracks `muyu` under the `palawan` (`SM8635` / `SM7675`) platform. Although `SM8635` shares CPU traits with `SM8650`, its PMIC (`PM7550` / `PMXR2230`), GPU, and LLCC differ — `SM8650` DTBs cannot be reused directly.
 4. **`hashtagbasit/Zaviya` Coverage Gap:**
-   - `Zaviya` (`https://github.com/hashtagbasit/Zaviya`) currently ships prebuilt images only for `SM8750`, `SM8650`, `SM8550`, and `SM8250` (via `OpenABL` + microSD). There is no prebuilt `SM8635` / `muyu` image yet, and Pad 7 Pro has no microSD slot — adapt `Zaviya`'s ARM64 SteamOS/FEX/Proton userspace onto an internal `SM8635` Kexec/multi-boot setup instead.
+   - `Zaviya` (`https://github.com/hashtagbasit/Zaviya`) currently ships prebuilt images only for `SM8750`, `SM8650`, `SM8550`, and `SM8250` (via `OpenABL` + microSD). There is no prebuilt `SM8635` / `muyu` image yet, and Pad 7 Pro has no microSD slot — adapt its ARM64 Steam/FEX/Proton userspace onto an internal `SM8635` Kexec/multi-boot setup instead.
 5. **HyperOS Global Bootloader Unlock Notes:**
    - `muyu_global` qualifies for official Xiaomi Community unlock (account >= 30 days, OEM Unlocking + Mi Unlock Status binding, quota resets at `00:00 GMT+8`). Unlocking wipes userdata.

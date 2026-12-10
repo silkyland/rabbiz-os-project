@@ -1,6 +1,6 @@
 # RabbizOS Roadmap
 
-> Source of truth for sequencing. Detail lives in [docs/PLAN.md](docs/PLAN.md) and [devices/samsung/a21s/docs/a21s-power-battery-modem-plan.md](devices/samsung/a21s/docs/a21s-power-battery-modem-plan.md); architecture in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Last updated: 2026-11-15.
+> Source of truth for sequencing. Detail lives in [docs/PLAN.md](docs/PLAN.md), [devices/xiaomi/muyu/docs/muyu-stock-backup-and-plan.md](devices/xiaomi/muyu/docs/muyu-stock-backup-and-plan.md), and [devices/samsung/a21s/docs/a21s-power-battery-modem-plan.md](devices/samsung/a21s/docs/a21s-power-battery-modem-plan.md); architecture in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Last updated: 2026-12-10. A21s Steam client work is historical and deferred; Muyu has a separate future Zaviya-based native Linux port goal.
 
 ## Status
 
@@ -9,33 +9,35 @@
 | M0 (R1) | Bootloader Unlock & Host Toolchain Setup (`SM-A217F`) | done | S | — |
 | M1 (R1) | Build & Boot `uniLoader` + Mainline Linux (`7.3.0`) | done | M | M0 (R1) |
 | M2 (R1) | Native Rootfs, `decon`/`dsi` Display & `Panfrost`/`PanVK` | done | L | M1 (R1) |
-| M3 (R1) | Native SteamOS ARM64 (`steam -gamepadui` + Box64/Weston) | done | L | M2 (R1) |
-| M3.5 | SCSC Wi-Fi (`wlan0`), Bluetooth (`hci0`) & NetworkManager | done | L | M3 (R1) |
+| M3 (R1) | Archived A21s Steam client experiment (Big Picture UI only; no game rendered) | archived (partial) | L | M2 (R1) |
+| M3.5 | SCSC Wi-Fi (`wlan0`), Bluetooth (`hci0`) & NetworkManager | done | L | M2 (R1) |
 | M3.6 | Internal Speaker Audio (`abox` Calliope DSP, `sma1303`/`aud3004x`, PipeWire/UCM) | wip | L | M3.5 |
-| M4 (R1) | Phase 2 — Xiaomi Pad 7 Pro (`muyu` / `SM8635`) `Zaviya` Port | todo | L | M3 (R1) |
+| M4 (R1) | Phase 2 — Xiaomi Pad 7 Pro (`muyu` / `SM8635`) Zaviya-based Linux port | todo | L | — |
 | M5 | Power, Battery (`s2mu106`), Thermal (`TMU`) & Suspend | todo | M | M3.5 |
 | M6 | Cellular Modem (`cpif` + `pmu-cp`) & Voice Call (`oFono`) | todo | L | M5 |
-| M7 | `rabbiz-shell` touch-first desktop (`labwc` + `quickshell`; real Linux base apps; morph launch) — plan: [docs/DESKTOP-SHELL.md](docs/DESKTOP-SHELL.md) | wip | L | M3.5 |
+| M7 | Native touch-first desktop environment (`rabbiz-de`) | wip | L | M3.5 |
 
 ## Milestone details
 
-### M0 (R1)–M3 (R1): A21s Native Linux + SteamOS Bring-up — done
-- **Evidence:** Commits `0a4c0b5`, `a9d3c96`, `26c2bfc`; `devices/samsung/a21s/docs/a21s-pit.txt`, `devices/samsung/a21s/docs/a21s-mainline-boot.md`, `devices/samsung/a21s/docs/a21s-native-gpu.md`, `docs/a21s-game-results.md`.
-- **Notes (2026-11-14):** Steam Client runs in Weston landscape mode via `steamos-session.service`.
+### M0 (R1)–M2 (R1): A21s Native Linux bring-up — done
+- **Evidence:** Commits `0a4c0b5`, `a9d3c96`, `26c2bfc`; `devices/samsung/a21s/docs/a21s-pit.txt`, `devices/samsung/a21s/docs/a21s-mainline-boot.md`, `devices/samsung/a21s/docs/a21s-native-gpu.md`.
+
+### M3 (R1): A21s Steam client experiment — archived (partial)
+- The native ARM64 Steam client rendered its Big Picture UI in Weston, but no game rendered successfully; the original M3 game exit criterion was not met ([session notes](docs/a21s-game-results.md), [historical integration record](docs/ARCHITECTURE.md)). This experiment is historical, not current A21s support.
 
 ### M3.5: SCSC Wi-Fi, Bluetooth & NetworkManager — done
-- **Objective:** Enable onboard WLBT Wi-Fi (`wlan0`), Bluetooth (`hci0`), and Steam UI network detection.
-- **Exit criteria:** `wlan0` connects via `NetworkManager`, Steam detects Wi-Fi over D-Bus, SSH over Wi-Fi works, `hci0` registers cleanly.
+- **Objective:** Enable onboard WLBT Wi-Fi (`wlan0`), Bluetooth (`hci0`), and NetworkManager connectivity.
+- **Exit criteria:** `wlan0` connects via `NetworkManager`, SSH over Wi-Fi works, and `hci0` registers cleanly. Steam UI detection was a historical acceptance check, not a current support claim.
 - **Tasks:**
   - [x] Fix `SM_MSG_START_REQ` SoC reset (`clk_ignore_unused` + `wifibt_if` at `0xb0000000` in `exynos850-a217f.dts`).
   - [x] Port `socs/exynos850/drivers/scsc/bt/` (`scsc_bt.ko`) to Mainline 7.3 (`h4_recv_skb`, `scsc_bt_copy_{to,from}_buf`, `mxman_stop` guard) — commit `cc6eb14`.
-  - [x] Configure `NetworkManager` (`unmanaged` `usb0`, `wifi.scan-rand-mac-address=no`) and verify Steam `client_networkmanager.txt` `Activated/Connected`.
-  - [x] Enable kernel HID stack (`CONFIG_UHID`, `CONFIG_HIDRAW`, `CONFIG_INPUT_JOYDEV`, `CONFIG_HID_{MICROSOFT,PLAYSTATION,NINTENDO,STEAM}`, `CONFIG_JOYSTICK_XPAD`), rebuild/flash `boot-avb.img`, and remove `xbox-ble-uinput` stopgap — [docs/a21s-ble-gamepad.md](docs/a21s-ble-gamepad.md).
-- **Notes (2026-11-14):** `p2p0` still appears as `disconnected` in `nmcli`; harmless so far, can be marked `unmanaged` if needed. BlueZ `5.88` + PipeWire/WirePlumber userspace installed; Xbox Wireless Controller bonded and works through the `uinput` bridge stopgap.
+  - [x] Configure `NetworkManager` (`unmanaged` `usb0`, `wifi.scan-rand-mac-address=no`); the Steam client log check was a historical acceptance check, not current support.
+  - [x] Enable kernel HID stack (`CONFIG_UHID`, `CONFIG_HIDRAW`, `CONFIG_INPUT_JOYDEV`, `CONFIG_HID_{MICROSOFT,PLAYSTATION,NINTENDO,STEAM}`, `CONFIG_JOYSTICK_XPAD`), rebuild/flash `boot-avb.img`, and remove the temporary `xbox-ble-uinput` bridge — [docs/a21s-ble-gamepad.md](docs/a21s-ble-gamepad.md).
+- **Notes (2026-11-14):** `p2p0` still appears as `disconnected` in `nmcli`; harmless so far, can be marked `unmanaged` if needed. BlueZ `5.88` + PipeWire/WirePlumber userspace installed; the temporary Xbox BLE `uinput` bridge was later removed after enabling the kernel HID/UHID stack.
 
 ### M3.6: Internal Speaker Audio — wip
-- **Objective:** Play music/Steam audio through the built-in speaker via the ABOX Calliope DSP, exposed to PipeWire as the default sink.
-- **Exit criteria:** `aplay -D plughw:1,100` and PipeWire/Steam both produce clean audio on a good boot, repeatably, without wedging the DSP.
+- **Objective:** Play audio through the built-in speaker via the ABOX Calliope DSP, exposed to PipeWire as the default sink.
+- **Exit criteria:** `aplay -D plughw:1,100` and PipeWire produce clean audio on a good boot, repeatably, without wedging the DSP. Steam playback remains deferred with Steam support.
 - **Detail:** [devices/samsung/a21s/docs/a21s-audio-abox-plan.md](devices/samsung/a21s/docs/a21s-audio-abox-plan.md); playback and boot fixes in [devices/samsung/a21s/docs/HANDOFF.md](devices/samsung/a21s/docs/HANDOFF.md) §0.3–§0.4.
 - **Tasks:**
   - [x] Port ABOX to Mainline 7.3 (`socs/exynos850/drivers/abox/`), DT fragment, `calliope_*` firmware, topology (`RC#1–#11`).
@@ -45,18 +47,18 @@
   - [x] Route speaker playback with `ASRC3=0` to avoid the Calliope data abort.
   - [x] Cap ABOX buffers at 256 KiB and disable WirePlumber's Pro Audio probe for this card.
   - [x] Map the Calliope firmware scatter-gather table to fix the noncontiguous DMA allocation boot failure.
-  - [ ] Verify repeated cold boots and playback through Steam after Steam is restored.
+  - [ ] Verify repeated cold boots and PipeWire playback. Steam playback can be checked if Steam support is restored later.
 
 ### M4 (R1): Xiaomi Pad 7 Pro (`muyu` / `SM8635`) — todo
-- **Objective:** Unlock HyperOS bootloader on `muyu` (`ac9c8ddc`) and port Native SteamOS ARM64 (`Zaviya`).
+- **Objective:** Unlock HyperOS bootloader on `muyu` (`ac9c8ddc`), port the native Linux kernel/DTB/Turnip stack, and adapt Zaviya's ARM64 Steam/FEX/Proton userspace to the device. This is a separate future target from the deferred A21s Steam experiment.
 - **Detail:** See [devices/xiaomi/muyu/docs/muyu-stock-backup-and-plan.md](devices/xiaomi/muyu/docs/muyu-stock-backup-and-plan.md).
 - **Tasks:**
   - [x] Stock Fastboot ROM (`OS3.0.303.0.WOYMIXM`) + ADB `device-info` backed up locally (`backups/xiaomi-pad-7-pro/`, gitignored).
   - [ ] `M4-R1-T1`: Submit HyperOS bootloader unlock via Xiaomi Community and unlock `muyu` via `fastboot`.
-  - [ ] `M4-R1-T2`: Port/adapt `hashtagbasit/Zaviya` kernel/DTB/Turnip stack for `SM8635`.
+  - [ ] `M4-R1-T2`: Port/adapt `hashtagbasit/Zaviya` kernel/DTB/Turnip stack and Steam/FEX/Proton userspace for `SM8635` (`muyu`), then test boot.
 
 ### M5: Power, Battery (`s2mu106`), Thermal & Suspend — todo
-- **Objective:** Reduce idle power, expose battery/charging to Steam (`upower`), enable thermal throttling and sleep/wake.
+- **Objective:** Reduce idle power, expose battery/charging through `upower`, enable thermal throttling and sleep/wake.
 - **Detail:** See [devices/samsung/a21s/docs/a21s-power-battery-modem-plan.md](devices/samsung/a21s/docs/a21s-power-battery-modem-plan.md).
 - **Tasks:**
   - [ ] Switch both CPU frequency policies to `schedutil` (was observed `schedutil` on 2026-11-18, now `performance` again — userspace-owned per udev rule; [finding](devices/samsung/a21s/findings/2026-11-18-thermal-cpuidle-cpufreq-state.md)).
@@ -74,12 +76,13 @@
   - [ ] Port `drivers/soc/samsung/cpif/` + `pmu-cp.c` + reserve `cp_shmem` without colliding with `0xb0000000`.
   - [ ] Integrate `libsamsung-ipc` / `oFono` + ABOX/Bluetooth HFP voice audio routing.
 
-### M7: `rabbiz-shell` Android-style DE — wip
-- **Objective:** Replace the Steam-only session with an Android-like launcher: homescreen/app drawer, pull-down notification+quick-settings shade, dialer, SMS, settings — all QML on `labwc`+`quickshell`, Steam stays launchable from the launcher card/dock (`a21s-steam`).
-- **Layout:** `shell/` (QML, modules `Rabbiz.Theme`/`Rabbiz.Services`/`Rabbiz.Components`), `rootfs-overlay/` (systemd unit, labwc config, wrappers, .desktop, udev/logind rules), `scripts/deploy_shell.sh`. Details: `docs/a21s-phone-shell.md`, `shell/README.md`.
-- **Verified on host & device:** `labwc` + `quickshell 0.3.2` + `squeekboard` running on Galaxy A21s (`DSI-1` `card0`); `shell.qml` and all 7 built-in apps (`a21s-{settings,dialer,sms,calculator,clock,files,notes}`) load with zero QML errors (`QT_QUICK_BACKEND=software`).
-- **App layer landed (2026-11-15):** `index-fm` (touch-first FM) + Dolphin **phone UI** (`PLASMA_PLATFORM=phone` + first-run wipe) via `rabbiz-files`; `merkuro` replaces calindori; `gnome-calls`/`chatty`/`gnome-contacts`/`callaudiod`/`feedbackd` installed for M6; Maui suite (`pix`/`vvave`/`buho`/`station`), `plasma-settings`, `swappy`; official **Google Chrome ARM64** in `/opt/google/chrome` (`rabbiz-browser`, `--disable-gpu`); squeekboard **Thai** + auto-show via gsettings; labwc `<margin>` reserves shell bars; `UDISKS_IGNORE` hides raw partitions; NavBar auto-hide. Details: `docs/a21s-phone-shell.md` "App layer".
-- **Tasks:**
+### M7: Native touch-first desktop environment (`rabbiz-de`) — wip
+- **Objective:** Deliver the native Rust Wayland DE with a touch-first home surface, app launching, notification/quick-settings panels, windows and system apps.
+- **Current implementation:** `tools/rabbiz-de/`, `tools/rabbiz-apps/` and `tools/rabbiz-osk/`. The old QML shell in `shell/` is a legacy prototype; its `Rabbiz.Components` module was split into current modules, and its seven QML apps were removed in the 2026-11-20 cut-over ([BASE-APPS.md](docs/BASE-APPS.md), [architecture history](docs/ARCHITECTURE.md)).
+- **A21s session status:** `rabbiz-de` is not yet the default session; labwc remains the default/fallback until M6-T7 in [docs/DE-PLAN.md](docs/DE-PLAN.md) is accepted.
+- **Current plan:** [docs/DE-PLAN.md](docs/DE-PLAN.md). The earlier [docs/DESKTOP-SHELL.md](docs/DESKTOP-SHELL.md) describes the legacy QML-shell prototype.
+- **Legacy M7 v1 history:** The QML shell and its app-layer/deployment milestones were verified on the A21s; implementation and deployment notes remain in [docs/a21s-phone-shell.md](docs/a21s-phone-shell.md) and [docs/HANDOFF-DESKTOP-SHELL.md](docs/HANDOFF-DESKTOP-SHELL.md).
+- **Legacy tasks:**
   - [x] Skeleton + design tokens + service contracts (lead)
   - [x] Session/compositor/deploy infra + labwc config (W1)
   - [x] HomeScreen + AppDrawer + TaskSwitcher + NavBar gestures (W2)
@@ -89,7 +92,7 @@
   - [x] StatusBar + notification daemon/shade list (W6)
   - [x] Shade regrouped One UI 7-style: category sections (Conversations/Devices/Apps/Promotions), per-app group cards, vertical brightness/volume, action grid (2026-11-16, deployed + verified on the A21s, docs/a21s-phone-shell.md § Shade UI)
   - [x] On-device deployment & bring-up: install 44 packages, enable `rabbiz-session.service`, verify `labwc` + `quickshell` + all 7 `a21s-*` apps + `brightnessctl` + `wpctl status` on `DSI-1`
-  - [ ] **M7 v2 (branch `feat/desktop-shell-rewrite`, plan [docs/DESKTOP-SHELL.md](docs/DESKTOP-SHELL.md))**: M7.0 retrofit modules → M7.1 launch slice → M7.2 desktop contract → M7.3 desktop surface → M7.4 replace base apps → M7.5 form factors → M7.6 close morph → M7.7 mouse/kbd/gamepad → M7.8 Settings v2 → M7.9 gestures (core done) → M7.10 home drag & drop → M7.11 clipboard → M7.12 on-screen keyboard rework (**now the default keyboard, 2026-11-17**: `rabbiz-osk` = layer-shell + `zwp_input_method_v2`, Gboard-style panel, EN/TH, Thai digits with Arabic hints, input-purpose layouts (email/URL/number), long-press alternates, backspace repeat, live theme, `sm.puri.OSK0` compat; predictor/clipboard history/emoji categories remain — plan §12). M7.0/7.1/7.2/7.4 done (verified on device); Steam runs in a nested Weston window (ADR-8). Handoff: [docs/HANDOFF-DESKTOP-SHELL.md](docs/HANDOFF-DESKTOP-SHELL.md).
+  - [ ] **M7 v2 (legacy plan: [docs/DESKTOP-SHELL.md](docs/DESKTOP-SHELL.md))**: M7.0 retrofit modules → M7.1 launch slice → M7.2 desktop contract → M7.3 desktop surface → M7.4 replace base apps → M7.5 form factors → M7.6 close morph → M7.7 mouse/kbd/gamepad → M7.8 Settings v2 → M7.9 gestures (core done) → M7.10 home drag & drop → M7.11 clipboard → M7.12 on-screen keyboard rework (plan §12). M7.0/7.1/7.2/7.4 were recorded as done for the QML prototype; its branch no longer exists, the app implementation has since moved to Rust, and nested-Weston Steam integration is historical/deferred. Current session migration is tracked in [docs/DE-PLAN.md](docs/DE-PLAN.md).
   - [ ] Real telephony backend when M6 lands (`Telephony.backend` hook / ModemManager `mmcli` path in `tools/rabbiz-apps/crates/rabbiz-dialer/src/backend.rs`)
 
 ## Open questions
@@ -108,4 +111,4 @@
 
 ## Deferred
 
-- **Steam / SteamOS support** — fully uninstalled 2026-11-16 (client, nested Weston, gamescope, `steamos-session`, shell card, wrappers; 8 GB freed). Historic docs (`PLAN`, `a21s-game-results`, ARCHITECTURE ADR 8) describe the old setup. Re-add only after the CMA leak (`devices/samsung/a21s/docs/FINDINGS-hw-render.md` F2) is fixed.
+- **A21s Steam client integration** — project notes record its removal from the A21s setup on 2026-11-16; no game rendered successfully, and support remains deferred until the CMA leak ([finding](devices/samsung/a21s/docs/FINDINGS-hw-render.md) F2) is fixed. FEX and `steamos-session` references remain in the repository overlay for compatibility/history and do not mean Steam is currently supported on A21s. The Muyu Zaviya-based Linux port remains a separate future milestone (M4).
