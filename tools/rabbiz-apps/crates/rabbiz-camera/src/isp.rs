@@ -219,8 +219,9 @@ pub fn demosaic_preview_portrait(
     for by in 0..bh {
         let r0 = (by * 2) * raw_w;
         let r1 = r0 + raw_w;
-        // Portrait X coordinate from sensor Y (90° CW: out_x = bh - 1 - by)
-        let ox = if mirror_x { by } else { bh - 1 - by };
+        // HI1336 is mounted 270° CW (90° CCW): oy = bw - 1 - bx;
+        // mirror_x=true (front selfie mirror) uses ox = bh - 1 - by.
+        let ox = if mirror_x { bh - 1 - by } else { by };
         let dx_roi = ox as i32 - rcx;
         let dx2 = dx_roi * dx_roi;
 
@@ -243,7 +244,7 @@ pub fn demosaic_preview_portrait(
                 b_sum += b as u64;
             }
 
-            let oy = bx; // 90° CW: out_y = bx
+            let oy = bw - 1 - bx; // 270° CW (90° CCW) upright portrait
             let dy_roi = oy as i32 - rcy;
             if dx2 + dy_roi * dy_roi <= rrad2 {
                 roi_sum += g as u64;
@@ -307,7 +308,7 @@ pub fn demosaic_still_hq_portrait(
 
     for y in 0..raw_h {
         let yi = y as isize;
-        let ox = if mirror_x { y } else { raw_h - 1 - y };
+        let ox = if mirror_x { raw_h - 1 - y } else { y };
         for x in 0..raw_w {
             let xi = x as isize;
             let c = sample(xi, yi);
@@ -363,7 +364,8 @@ pub fn demosaic_still_hq_portrait(
                 }
             };
 
-            let idx = x * out_w + ox;
+            let oy = raw_w - 1 - x;
+            let idx = oy * out_w + ox;
             lin_r[idx] = ((r.max(0) * rg_q8) >> 8).clamp(0, 1023) as i16;
             lin_g[idx] = g.clamp(0, 1023) as i16;
             lin_b[idx] = ((b.max(0) * bg_q8) >> 8).clamp(0, 1023) as i16;
