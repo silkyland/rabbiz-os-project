@@ -14,30 +14,64 @@
  */
 #include <linux/fs.h>
 #include <linux/miscdevice.h>
+#include <linux/poll.h>
+#include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <linux/wait.h>
 
 #include "cpif.h"
 
 #define CPIF_IPC_DEV_NAMES	{ "umts_ipc0", "umts_ipc1" }
 #define CPIF_RFS_DEV_NAME	"umts_rfs0"
+#define CPIF_IPC_MAX_FRAME	4096
+
+struct cpif_ipc_file {
+	struct cpif_dev *c;
+	u16 sbd_id;
+	bool is_rfs;
+};
 
 static int cpif_ipc_open(struct inode *inode, struct file *filp)
 {
 	struct miscdevice *m = filp->private_data;
 	struct cpif_dev *c = dev_get_drvdata(m->parent);
-	atomic_t *opened;
+	struct cpif_ipc_file *f;
 
 	if (!c)
 		return -ENODEV;
-	opened = (m == &c->rfs_dev) ? &c->rfs_opened : &c->fmt_opened;
-	atomic_inc(opened);
-	filp->private_data = opened;
+
+	f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!f)
+		return -ENOMEM;
+
+	f->c = c;
+	if (m == &c->rfs_dev) {
+		f->sbd_id = CPIF_SBD_ID_RFS0;
+		f->is_rfs = true;
+		atomic_inc(&c->rfs_opened);
+	} else if (m == &c->ipc_dev[1]) {
+		f->sbd_id = CPIF_SBD_ID_IPC1;
+		atomic_inc(&c->fmt_opened);
+	} else {
+		f->sbd_id = CPIF_SBD_ID_IPC0;
+		atomic_inc(&c->fmt_opened);
+	}
+
+	filp->private_data = f;
 	return 0;
 }
 
 static int cpif_ipc_release(struct inode *inode, struct file *filp)
 {
-	atomic_dec((atomic_t *)filp->private_data);
+	struct cpif_ipc_file *f = filp->private_data;
+
+	if (f) {
+		if (f->is_rfs)
+			atomic_dec(&f->c->rfs_opened);
+		else
+			atomic_dec(&f->c->fmt_opened);
+		kfree(f);
+	}
 	return 0;
 }
 
@@ -50,15 +84,91 @@ bool cpif_rild_ready(struct cpif_dev *c)
 static ssize_t cpif_ipc_read(struct file *filp, char __user *buf,
 			     size_t count, loff_t *ppos)
 {
-	/* TODO: dequeue SIPC frames from RX ring, wake on mailbox IRQ */
-	return -EIO;
+	struct cpif_ipc_file *f = filp->private_data;
+	struct cpif_dev *c = f->c;
+	size_t max_len = min_t(size_t, count, CPIF_IPC_MAX_FRAME);
+	u8 *kbuf;
+	ssize_t ret;
+
+	if (!c->sbd_ready)
+		return -ENODEV;
+
+	if (!cpif_sbd_rx_ready(c, f->sbd_id)) {
+		if (filp->f_flags & O_NONBLOCK)
+			return -EAGAIN;
+		ret = wait_event_interruptible(c->wq,
+				cpif_sbd_rx_ready(c, f->sbd_id) || !c->sbd_ready);
+		if (ret)
+			return ret;
+		if (!c->sbd_ready)
+			return -ENODEV;
+	}
+
+	kbuf = kmalloc(max_len, GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+
+	mutex_lock(&c->lock);
+	ret = cpif_sbd_rx(c, f->sbd_id, kbuf, max_len);
+	mutex_unlock(&c->lock);
+
+	if (ret > 0 && copy_to_user(buf, kbuf, ret))
+		ret = -EFAULT;
+
+	kfree(kbuf);
+	return ret;
 }
 
 static ssize_t cpif_ipc_write(struct file *filp, const char __user *buf,
 			      size_t count, loff_t *ppos)
 {
-	/* TODO: enqueue SIPC frames to TX ring + ring mailbox doorbell */
-	return -EIO;
+	struct cpif_ipc_file *f = filp->private_data;
+	struct cpif_dev *c = f->c;
+	u8 *kbuf;
+	ssize_t ret;
+
+	if (!c->sbd_ready)
+		return -ENODEV;
+	if (count == 0 || count > CPIF_IPC_MAX_FRAME)
+		return -EMSGSIZE;
+
+	if (!cpif_sbd_tx_ready(c, f->sbd_id)) {
+		if (filp->f_flags & O_NONBLOCK)
+			return -EAGAIN;
+		ret = wait_event_interruptible(c->wq,
+				cpif_sbd_tx_ready(c, f->sbd_id) || !c->sbd_ready);
+		if (ret)
+			return ret;
+		if (!c->sbd_ready)
+			return -ENODEV;
+	}
+
+	kbuf = memdup_user(buf, count);
+	if (IS_ERR(kbuf))
+		return PTR_ERR(kbuf);
+
+	mutex_lock(&c->lock);
+	ret = cpif_sbd_tx(c, f->sbd_id, kbuf, count);
+	mutex_unlock(&c->lock);
+
+	kfree(kbuf);
+	return ret;
+}
+
+static __poll_t cpif_ipc_poll(struct file *filp, poll_table *wait)
+{
+	struct cpif_ipc_file *f = filp->private_data;
+	struct cpif_dev *c = f->c;
+	__poll_t mask = 0;
+
+	poll_wait(filp, &c->wq, wait);
+	if (!c->sbd_ready)
+		return EPOLLERR | EPOLLHUP;
+	if (cpif_sbd_rx_ready(c, f->sbd_id))
+		mask |= EPOLLIN | EPOLLRDNORM;
+	if (cpif_sbd_tx_ready(c, f->sbd_id))
+		mask |= EPOLLOUT | EPOLLWRNORM;
+	return mask;
 }
 
 static long cpif_ipc_ioctl(struct file *filp, unsigned int cmd,
@@ -75,6 +185,7 @@ static const struct file_operations cpif_ipc_fops = {
 	.release	= cpif_ipc_release,
 	.read		= cpif_ipc_read,
 	.write		= cpif_ipc_write,
+	.poll		= cpif_ipc_poll,
 	.unlocked_ioctl	= cpif_ipc_ioctl,
 	.compat_ioctl	= cpif_ipc_ioctl,
 	.llseek		= noop_llseek,

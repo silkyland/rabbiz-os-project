@@ -1,0 +1,30 @@
+Subject: [PATCH] arm64: dts: exynos850-a217f: mark gpio-keys as wakeup sources
+
+Volume Up (gpa0-7) and Volume Down (gpa1-0) sit on the Exynos 850 Alive
+EINT bank. Marking them wakeup-source allows waking the device from
+s2idle (freeze) and Suspend-to-RAM via hardware keys when RTC alarm
+wakeup is unavailable.
+
+Lane: kernel. Device: samsung/a21s.
+---
+ arch/arm64/boot/dts/exynos/exynos850-a217f.dts | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/arch/arm64/boot/dts/exynos/exynos850-a217f.dts
++++ b/arch/arm64/boot/dts/exynos/exynos850-a217f.dts
+@@ -59,12 +59,14 @@
+ 		voldown-key {
+ 			label = "Volume Down";
+ 			gpios = <&gpa1 0 GPIO_ACTIVE_LOW>;
+ 			linux,code = <KEY_VOLUMEDOWN>;
++			wakeup-source;
+ 		};
+ 
+ 		volup-key {
+ 			label = "Volume Up";
+ 			gpios = <&gpa0 7 GPIO_ACTIVE_LOW>;
+ 			linux,code = <KEY_VOLUMEUP>;
++			wakeup-source;
+ 		};
+ 	};
+ 

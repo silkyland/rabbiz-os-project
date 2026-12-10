@@ -131,3 +131,194 @@ out:
 	kfree(image);
 	return ret;
 }
+
+#define CPIF_SBD_DIR_UL		0
+#define CPIF_SBD_DIR_DL		1
+#define CPIF_MASK_INT_VALID	0x0080
+#define CPIF_MASK_SEND_DATA	0x0001
+
+struct cpif_sbd_ring_info {
+	void __iomem *base;
+	size_t shmem_size;
+	u32 num_channels;
+	u32 rpwp_off;
+	u32 pos_off;
+	u16 length;
+	u16 buff_size;
+	u16 payload_offset;
+};
+
+static int cpif_sbd_get_ring(struct cpif_dev *c, u16 id, u16 dir,
+			     struct cpif_sbd_ring_info *ri)
+{
+	struct cpif_shmem_region *r = &c->shmem[CPIF_SHMEM_IPC];
+	void __iomem *g_io;
+	u32 num_ch, rpwp_off, rb_off, pos_off;
+	u16 len, bsz, poff;
+
+	if (!c->sbd_ready || !r->map || r->size < CPIF_SBD_DATA_OFF)
+		return -ENODEV;
+
+	g_io = r->map + CPIF_SBD_DESC_OFF;
+	num_ch = readl(g_io + offsetof(struct cpif_sbd_global_desc, num_channels));
+	if (num_ch == 0 || num_ch > CPIF_SBD_MAX_CHANNELS || id >= num_ch || dir > 1)
+		return -EINVAL;
+
+	rpwp_off = readl(g_io + offsetof(struct cpif_sbd_global_desc, rpwp_array_offset));
+	rb_off = readl(g_io + offsetof(struct cpif_sbd_global_desc, channel[0][0]) +
+		       (id * 2 + dir) * sizeof(struct cpif_sbd_rb_channel) +
+		       offsetof(struct cpif_sbd_rb_channel, rb_desc_offset));
+	pos_off = readl(g_io + offsetof(struct cpif_sbd_global_desc, channel[0][0]) +
+			(id * 2 + dir) * sizeof(struct cpif_sbd_rb_channel) +
+			offsetof(struct cpif_sbd_rb_channel, buff_pos_array_offset));
+
+	if (rpwp_off + 4 * sizeof(u16) * num_ch > r->size ||
+	    rb_off + sizeof(struct cpif_sbd_rb_desc) > r->size)
+		return -EIO;
+
+	len = readw(r->map + rb_off + offsetof(struct cpif_sbd_rb_desc, length));
+	bsz = readw(r->map + rb_off + offsetof(struct cpif_sbd_rb_desc, buff_size));
+	poff = readw(r->map + rb_off + offsetof(struct cpif_sbd_rb_desc, payload_offset));
+
+	if (!len || !bsz || poff >= bsz ||
+	    pos_off + 2 * (u32)len * sizeof(u32) > r->size)
+		return -EIO;
+
+	ri->base = r->map;
+	ri->shmem_size = r->size;
+	ri->num_channels = num_ch;
+	ri->rpwp_off = rpwp_off;
+	ri->pos_off = pos_off;
+	ri->length = len;
+	ri->buff_size = bsz;
+	ri->payload_offset = poff;
+	return 0;
+}
+
+static inline void __iomem *cpif_sbd_rp_ptr(const struct cpif_sbd_ring_info *ri,
+					    u16 id, u16 dir)
+{
+	/* rp[UL], wp[UL], rp[DL], wp[DL] */
+	u32 arr_idx = (dir == CPIF_SBD_DIR_UL) ? 0 : 2;
+
+	return ri->base + ri->rpwp_off +
+	       (arr_idx * ri->num_channels + id) * sizeof(u16);
+}
+
+static inline void __iomem *cpif_sbd_wp_ptr(const struct cpif_sbd_ring_info *ri,
+					    u16 id, u16 dir)
+{
+	u32 arr_idx = (dir == CPIF_SBD_DIR_UL) ? 1 : 3;
+
+	return ri->base + ri->rpwp_off +
+	       (arr_idx * ri->num_channels + id) * sizeof(u16);
+}
+
+bool cpif_sbd_rx_ready(struct cpif_dev *c, u16 id)
+{
+	struct cpif_sbd_ring_info ri;
+	u16 rp, wp;
+
+	if (cpif_sbd_get_ring(c, id, CPIF_SBD_DIR_DL, &ri))
+		return false;
+
+	rp = readw(cpif_sbd_rp_ptr(&ri, id, CPIF_SBD_DIR_DL));
+	wp = readw(cpif_sbd_wp_ptr(&ri, id, CPIF_SBD_DIR_DL));
+	return rp != wp;
+}
+
+bool cpif_sbd_tx_ready(struct cpif_dev *c, u16 id)
+{
+	struct cpif_sbd_ring_info ri;
+	u16 rp, wp, next;
+
+	if (cpif_sbd_get_ring(c, id, CPIF_SBD_DIR_UL, &ri))
+		return false;
+
+	rp = readw(cpif_sbd_rp_ptr(&ri, id, CPIF_SBD_DIR_UL));
+	wp = readw(cpif_sbd_wp_ptr(&ri, id, CPIF_SBD_DIR_UL));
+	next = (wp + 1) % ri.length;
+	return next != rp;
+}
+
+ssize_t cpif_sbd_tx(struct cpif_dev *c, u16 id, const void *buf, size_t len)
+{
+	struct cpif_sbd_ring_info ri;
+	u16 rp, wp, next;
+	u32 pos;
+	int ret;
+
+	lockdep_assert_held(&c->lock);
+
+	ret = cpif_sbd_get_ring(c, id, CPIF_SBD_DIR_UL, &ri);
+	if (ret)
+		return ret;
+
+	if (len == 0 || len > (size_t)(ri.buff_size - ri.payload_offset))
+		return -EMSGSIZE;
+
+	rp = readw(cpif_sbd_rp_ptr(&ri, id, CPIF_SBD_DIR_UL));
+	wp = readw(cpif_sbd_wp_ptr(&ri, id, CPIF_SBD_DIR_UL));
+	if (wp >= ri.length)
+		return -EIO;
+	next = (wp + 1) % ri.length;
+	if (next == rp)
+		return -EAGAIN;
+
+	pos = readl(ri.base + ri.pos_off + wp * sizeof(u32));
+	if ((size_t)pos + ri.payload_offset + len > ri.shmem_size)
+		return -EIO;
+
+	memcpy_toio(ri.base + pos + ri.payload_offset, buf, len);
+	writel((u32)len, ri.base + ri.pos_off + (ri.length + wp) * sizeof(u32));
+	wmb();
+	writew(next, cpif_sbd_wp_ptr(&ri, id, CPIF_SBD_DIR_UL));
+	wmb();
+
+	cpif_mbox_set(c, CPIF_MBX_AP2CP_MSG,
+		      CPIF_MASK_INT_VALID | CPIF_MASK_SEND_DATA);
+	cpif_mbox_raise(c, CPIF_INT_AP2CP_MSG);
+	return len;
+}
+
+ssize_t cpif_sbd_rx(struct cpif_dev *c, u16 id, void *buf, size_t max_len)
+{
+	struct cpif_sbd_ring_info ri;
+	u16 rp, wp, next;
+	u32 pos, frame_len;
+	size_t copy_len;
+	int ret;
+
+	lockdep_assert_held(&c->lock);
+
+	ret = cpif_sbd_get_ring(c, id, CPIF_SBD_DIR_DL, &ri);
+	if (ret)
+		return ret;
+
+	rp = readw(cpif_sbd_rp_ptr(&ri, id, CPIF_SBD_DIR_DL));
+	wp = readw(cpif_sbd_wp_ptr(&ri, id, CPIF_SBD_DIR_DL));
+	if (rp == wp)
+		return -EAGAIN;
+	if (rp >= ri.length)
+		return -EIO;
+
+	rmb();
+	pos = readl(ri.base + ri.pos_off + rp * sizeof(u32));
+	frame_len = readl(ri.base + ri.pos_off + (ri.length + rp) * sizeof(u32)) & 0xffff;
+	if (frame_len > ri.buff_size - ri.payload_offset ||
+	    (size_t)pos + ri.payload_offset + frame_len > ri.shmem_size) {
+		/* Advance rp to avoid wedging the ring on a corrupt descriptor. */
+		next = (rp + 1) % ri.length;
+		writew(next, cpif_sbd_rp_ptr(&ri, id, CPIF_SBD_DIR_DL));
+		return -EIO;
+	}
+
+	copy_len = min_t(size_t, frame_len, max_len);
+	if (copy_len > 0)
+		memcpy_fromio(buf, ri.base + pos + ri.payload_offset, copy_len);
+
+	next = (rp + 1) % ri.length;
+	mb();
+	writew(next, cpif_sbd_rp_ptr(&ri, id, CPIF_SBD_DIR_DL));
+	return copy_len;
+}

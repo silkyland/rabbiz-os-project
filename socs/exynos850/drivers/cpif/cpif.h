@@ -127,6 +127,16 @@ int cpif_legacy_init_now(struct cpif_dev *c);
 int cpif_legacy_start_ipc(struct cpif_dev *c);
 int cpif_sbd_bootstrap(struct cpif_dev *c);
 
+/* SBD channel IDs (index into cpif_sbd_channels[]) */
+#define CPIF_SBD_ID_IPC0	1	/* ch 235 (0xeb) /dev/umts_ipc0 */
+#define CPIF_SBD_ID_IPC1	2	/* ch 236 (0xec) /dev/umts_ipc1 */
+#define CPIF_SBD_ID_RFS0	3	/* ch 245 (0xf5) /dev/umts_rfs0 */
+
+bool cpif_sbd_rx_ready(struct cpif_dev *c, u16 id);
+bool cpif_sbd_tx_ready(struct cpif_dev *c, u16 id);
+ssize_t cpif_sbd_tx(struct cpif_dev *c, u16 id, const void *buf, size_t len);
+ssize_t cpif_sbd_rx(struct cpif_dev *c, u16 id, void *buf, size_t max_len);
+
 /* cpif_shmem.c */
 int  cpif_shmem_init(struct cpif_dev *c);
 void cpif_shmem_exit(struct cpif_dev *c);
