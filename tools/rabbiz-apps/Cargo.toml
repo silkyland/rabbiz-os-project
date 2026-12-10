@@ -16,6 +16,7 @@ members = [
     "crates/rabbiz-files",
     "crates/rabbiz-store",
     "crates/rabbiz-search",
+    "crates/rabbiz-camera",
 ]
 
 [workspace.package]
