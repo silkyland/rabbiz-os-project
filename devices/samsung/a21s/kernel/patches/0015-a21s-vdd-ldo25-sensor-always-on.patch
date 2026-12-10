@@ -1,0 +1,24 @@
+Subject: [PATCH] arm64: dts: exynos850-a217f: keep vdd_ldo25 (2.8V) always-on for sensors
+
+Vendor a21s_eur_open_w00_r06.dts marks S2MPU12 LDO25 (2.8V) as
+regulator-always-on alongside LDO30 (1.8V vdd_sensor_1p8). Without it,
+LDO25 is disabled by regulator_late_cleanup and CHUB sensor discovery
+misses the physical IMU/ALS devices.
+
+Lane: kernel. Device: samsung/a21s.
+---
+ arch/arm64/boot/dts/exynos/exynos850-a217f.dts | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/arch/arm64/boot/dts/exynos/exynos850-a217f.dts
++++ b/arch/arm64/boot/dts/exynos/exynos850-a217f.dts
+@@ -295,6 +295,7 @@
+ 			vdd_ldo25: ldo25 {
+ 				regulator-name = "vdd_ldo25";
+ 				regulator-min-microvolt = <2800000>;
+ 				regulator-max-microvolt = <2800000>;
+ 				regulator-ramp-delay = <12000>;
++				regulator-always-on;
+ 			};
+ 
+ 			vdd_ldo26: ldo26 {

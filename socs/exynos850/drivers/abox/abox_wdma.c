@@ -192,6 +192,11 @@ static int abox_wdma_hw_params(struct snd_soc_component *component, struct snd_p
 	pcmtask_msg->param.setbuff.phyaddr = IOVA_WDMA_BUFFER(id);
 	pcmtask_msg->param.setbuff.size = params_period_bytes(params);
 	pcmtask_msg->param.setbuff.count = params_periods(params);
+	if (pcmtask_msg->param.setbuff.size > 0 &&
+	    pcmtask_msg->param.setbuff.size * pcmtask_msg->param.setbuff.count > BUFFER_BYTES_MAX) {
+		unsigned int max_cnt = BUFFER_BYTES_MAX / pcmtask_msg->param.setbuff.size;
+		pcmtask_msg->param.setbuff.count = max_t(unsigned int, 2U, max_cnt);
+	}
 	ret = abox_wdma_request_ipc(data, &msg, 0, 0);
 	if (ret < 0)
 		return ret;
@@ -711,9 +716,9 @@ static const struct snd_kcontrol_new abox_wdma_controls[] = {
 			abox_dma_hw_params_get, abox_dma_hw_params_put),
 	SOC_SINGLE_EXT("Channel", DMA_CHANNEL, 0, 8, 0,
 			abox_dma_hw_params_get, abox_dma_hw_params_put),
-	SOC_SINGLE_EXT("Period", DMA_PERIOD, 0, UINT_MAX, 0,
+	SOC_SINGLE_EXT("Period", DMA_PERIOD, 0, INT_MAX, 0,
 			abox_dma_hw_params_get, abox_dma_hw_params_put),
-	SOC_SINGLE_EXT("Periods", DMA_PERIODS, 0, UINT_MAX, 0,
+	SOC_SINGLE_EXT("Periods", DMA_PERIODS, 0, INT_MAX, 0,
 			abox_dma_hw_params_get, abox_dma_hw_params_put),
 	SOC_SINGLE_EXT("Packed", DMA_PACKED, 0, 1, 0,
 			abox_dma_hw_params_get, abox_dma_hw_params_put),

@@ -662,7 +662,11 @@ static int __init chub_configure_boot_clock(struct a21s_chub_dev *c)
 		if (IS_ERR(clk)) {
 			ret = PTR_ERR(clk);
 		} else {
+			int set_rc = clk_set_rate(clk, 360000000UL);
+			clk_prepare_enable(clk);
 			rate = clk_get_rate(clk);
+			pr_info("a21s-chub: clk_set_rate(360M)=%d actual=%lu\n",
+				set_rc, rate);
 			clk_put(clk);
 			ret = !rate || rate > U32_MAX ? -ERANGE : 0;
 		}
