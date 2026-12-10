@@ -280,7 +280,7 @@ pub fn composite_output(de: &De) -> Option<Pixels> {
                 de_api::Rect::new(0, 0, blurred.size.w, blurred.size.h),
                 alpha,
             );
-            let mut scrim = de.theme.scrim;
+            let mut scrim = de.theme.panel_scrim;
             scrim[3] = (f32::from(scrim[3]) * alpha).round() as u8;
             canvas.fill_rect(
                 de_api::Rect::new(0, 0, blurred.size.w, blurred.size.h),

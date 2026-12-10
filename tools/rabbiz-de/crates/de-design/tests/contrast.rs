@@ -101,6 +101,28 @@ fn on_wallpaper_is_readable_on_ember() {
 }
 
 #[test]
+fn panel_scrim_readable_on_a_white_app() {
+    // Mirrors `de-ui::screens::panels` ink constants: cream face and the
+    // 72 % subtitle.
+    const ON_DIM: [u8; 4] = [0xFF, 0xF8, 0xF0, 0xFF];
+    const ON_DIM_SUB: [u8; 4] = [0xFF, 0xF8, 0xF0, 0xB8];
+    const WHITE_APP: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+    for (name, t) in [("dark", DARK), ("light", LIGHT)] {
+        assert!(
+            t.panel_scrim[3] >= 0x99,
+            "{name} panel_scrim {} % < 60 %",
+            f64::from(t.panel_scrim[3]) / 255.0 * 100.0
+        );
+        let veil = blend(t.panel_scrim, WHITE_APP);
+        assert_contrast(&format!("{name} ON_DIM/panel_scrim"), ON_DIM, veil, 4.5);
+        // The subtitle ink is translucent, so composite it over the veil
+        // before measuring, as the renderer does.
+        let sub = blend(ON_DIM_SUB, veil);
+        assert_contrast(&format!("{name} ON_DIM_SUB/panel_scrim"), sub, veil, 4.5);
+    }
+}
+
+#[test]
 fn semantic_readable_on_surfaces() {
     for (name, t) in [("dark", DARK), ("light", LIGHT)] {
         for (role, c) in [

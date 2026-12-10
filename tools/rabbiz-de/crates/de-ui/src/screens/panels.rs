@@ -227,7 +227,7 @@ fn render_notifications_inner(
     media: Option<MediaView<'_>>,
 ) -> Pixels {
     let mut c = match backdrop {
-        Some(b) => backdrop_with_veil(size, b, t.scrim),
+        Some(b) => backdrop_with_veil(size, b, t.panel_scrim),
         None => Canvas::new(size),
     };
     header(&mut c, t, clock, date, backdrop);
@@ -499,7 +499,7 @@ fn render_quick_inner(
     m: &QuickModel,
 ) -> Pixels {
     let mut c = match backdrop {
-        Some(b) => backdrop_with_veil(size, b, t.scrim),
+        Some(b) => backdrop_with_veil(size, b, t.panel_scrim),
         None => Canvas::new(size),
     };
     header(&mut c, t, clock, date, backdrop);
@@ -703,12 +703,20 @@ mod tests {
     #[test]
     fn veil_is_the_backdrop_under_a_tint() {
         let t = tokens::DEFAULT;
-        let px = backdrop_with_veil(SIZE, &backdrop(), t.scrim).into_pixels();
+        let px = backdrop_with_veil(SIZE, &backdrop(), t.panel_scrim).into_pixels();
         let at = |x: i32, y: i32| ((y * SIZE.w + x) * 4) as usize;
         let p = &px.data[at(360, 1250)..at(360, 1250) + 4];
         assert_eq!(p[3], 255, "veil covers the whole sheet");
-        // scrim is plum 40%: the backdrop darkens but stays visible.
-        assert!(p[0] < 200 && p[0] > 48, "tinted, not replaced: {p:?}");
+        // panel_scrim is plum 78 %: strong enough that the cream ink stays
+        // readable on a white app, while the backdrop still shows through.
+        assert!(p[0] < 200, "tinted, not replaced: {p:?}");
+        assert_eq!(t.panel_scrim[3], 0xC7, "78 % veil");
+        assert!(t.panel_scrim[3] >= 0x99, "at least 60 %");
+        // The GPU element and the capture composite must share one token.
+        assert_eq!(
+            t.panel_scrim_rgba(),
+            t.panel_scrim.map(|v| f32::from(v) / 255.0)
+        );
     }
 
     #[test]

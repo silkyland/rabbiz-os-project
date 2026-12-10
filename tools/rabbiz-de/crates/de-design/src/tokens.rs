@@ -40,6 +40,23 @@ pub struct Theme {
     /// maps so one value works over ember's dark and mid bands; labels add
     /// a 1 px 40 % shadow for local contrast.
     pub on_wallpaper: [u8; 4],
+    /// Full-screen veil behind the notification and quick-action panels: the
+    /// frosted sheet over the blurred scene. Both the GPU path
+    /// (`frame/render.rs`) and the screenshot composite read this one token,
+    /// so the capture matches the screen. Alpha is the legibility contract:
+    /// cream ink (including 72 % `ON_DIM_SUB`) must stay >= 4.5:1 over the
+    /// worst case, a pure white app.
+    pub panel_scrim: [u8; 4],
+}
+
+impl Theme {
+    /// [`Theme::panel_scrim`] normalised for the GPU solid-colour element.
+    /// The CPU capture path uses the `u8` token directly; both paths come
+    /// from the same field, so the screenshot and the screen cannot drift.
+    #[must_use]
+    pub fn panel_scrim_rgba(self) -> [f32; 4] {
+        self.panel_scrim.map(|v| f32::from(v) / 255.0)
+    }
 }
 
 /// Dark "plum" theme (plan §7.17 base).
@@ -68,6 +85,7 @@ pub const DARK: Theme = Theme {
     icon_tile: [0xDA, 0xC9, 0xB3, 0xFF],
     icon_glyph: [0x30, 0x21, 0x35, 0xFF],
     on_wallpaper: [0xFF, 0xF8, 0xF0, 0xFF],
+    panel_scrim: [0x0A, 0x06, 0x0C, 0xB8], // 72 % black; cream 8.15:1 on white
 };
 
 /// Light "Cream Glass" theme — the owner-preferred v1 default (plan
@@ -104,6 +122,9 @@ pub const LIGHT: Theme = Theme {
     icon_tile: [0xDA, 0xC9, 0xB3, 0xFF],    // cream-400 sand tile
     icon_glyph: [0x30, 0x21, 0x35, 0xFF],   // plum glyph
     on_wallpaper: [0xFF, 0xF8, 0xF0, 0xFF], // cream on wallpaper (clock, labels)
+    // 78 % plum: the lightest veil that still gives ON_DIM_SUB 4.58:1 on a
+    // pure white app (70 % drops it to 3.72, 75 % to 4.19).
+    panel_scrim: [0x30, 0x21, 0x35, 0xC7],
 };
 
 /// The default theme for v1: light Cream Glass (owner preference, Decision 9).

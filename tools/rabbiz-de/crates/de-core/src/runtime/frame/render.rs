@@ -384,7 +384,7 @@ where
 
     // Notification / Quick-Actions panels in Shade.
     let mut panel_els = Vec::new();
-    push_panel::<R>(&mut panel_els, renderer, de.panel, de.output);
+    push_panel::<R>(&mut panel_els, renderer, de.panel, de.output, &de.theme);
     stack.extend_front_to_back(de_api::DisplayArea::Shade, panel_els);
 
     // Lock screen in Keyguard.
@@ -696,6 +696,7 @@ fn push_panel<R>(
     renderer: &mut R,
     panel: &mut crate::panel_ui::PanelUi,
     output: &de_backend::drm::OutputGeometry,
+    theme: &de_design::tokens::Theme,
 ) where
     R: Renderer + ImportAll + ImportMem + 'static,
     R::TextureId: smithay::backend::renderer::Texture + Clone + 'static,
@@ -738,9 +739,7 @@ fn push_panel<R>(
         {
             elements.insert(0, DeElement::from(*blur_el));
         }
-        let scrim = de_design::tokens::DEFAULT
-            .scrim
-            .map(|v| f32::from(v) / 255.0);
+        let scrim = theme.panel_scrim_rgba();
         let buf = panel.scrim_buf.get_or_insert_with(|| {
             smithay::backend::renderer::element::solid::SolidColorBuffer::new(
                 (output.width as i32, output.height as i32),
