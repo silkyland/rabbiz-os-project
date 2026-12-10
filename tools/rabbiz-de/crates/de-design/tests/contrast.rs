@@ -58,6 +58,49 @@ fn light_theme_pairs() {
 }
 
 #[test]
+fn on_wallpaper_is_readable_on_ember() {
+    // Ember (default wallpaper): the dark top band and the copper band the
+    // first home-icon label row sits on in the A21s golden frame.
+    const EMBER_DARK: [u8; 4] = [0x3A, 0x2A, 0x43, 0xFF];
+    const EMBER_LABEL_BAND: [u8; 4] = [0xA8, 0x60, 0x3A, 0xFF];
+    // Ember's pale lower band, where the renderer picks the theme text colour
+    // instead (measured on the 720x1600 golden, bottom label row).
+    const EMBER_LIGHT_BAND: [u8; 4] = [0xDA, 0xB1, 0x95, 0xFF];
+    for (name, t) in [("dark", DARK), ("light", LIGHT)] {
+        for (band, bg) in [("dark", EMBER_DARK), ("label", EMBER_LABEL_BAND)] {
+            assert_contrast(
+                &format!("{name} on_wallpaper/ember-{band}"),
+                t.on_wallpaper,
+                bg,
+                4.5,
+            );
+        }
+        // The 1 px 40 % label shadow darkens the local backdrop further.
+        let shadowed = blend([0x00, 0x00, 0x00, 0x66], EMBER_LABEL_BAND);
+        assert_contrast(
+            &format!("{name} on_wallpaper/ember-label-shadowed"),
+            t.on_wallpaper,
+            shadowed,
+            4.5,
+        );
+        // On the pale band the adaptive choice falls back to a dark ink:
+        // theme text in the light map, text_on_accent in the dark map (both
+        // text tokens are light there).
+        let ink = if matches!(name, "dark") {
+            t.text_on_accent
+        } else {
+            t.text
+        };
+        assert_contrast(
+            &format!("{name} ink/ember-light"),
+            ink,
+            EMBER_LIGHT_BAND,
+            4.5,
+        );
+    }
+}
+
+#[test]
 fn semantic_readable_on_surfaces() {
     for (name, t) in [("dark", DARK), ("light", LIGHT)] {
         for (role, c) in [

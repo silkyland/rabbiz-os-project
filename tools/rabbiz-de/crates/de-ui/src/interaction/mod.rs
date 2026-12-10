@@ -5,6 +5,7 @@ pub mod hun;
 pub mod i18n;
 pub mod nav;
 pub mod pager;
+pub mod press;
 pub mod pull;
 pub mod transitions;
 pub mod universal_search;

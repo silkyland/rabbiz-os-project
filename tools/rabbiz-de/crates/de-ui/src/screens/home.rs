@@ -13,6 +13,12 @@ use de_paint::{text, Canvas};
 
 use crate::chrome::{self, style, IconEntry, StatusInfo};
 use crate::i18n::Strings;
+use crate::press::PressPaint;
+
+/// Drop shadow behind home icon labels: 1 px down, 40 % black (the
+/// Launcher3 on-wallpaper pattern; the label colour alone is not enough on
+/// ember's lighter bands).
+const LABEL_SHADOW: [u8; 4] = [0x00, 0x00, 0x00, 0x66];
 
 /// Geometry follows the Stitch light home (docs/DE-DESIGN-LIGHT-TOKENS.md,
 /// assets/design/light-v1/home.png) scaled to 720 px: a big clock and date
@@ -122,6 +128,9 @@ pub struct HomeModel<'a> {
     /// The active drag is over the remove target; turn the drawer pill into
     /// an explicit destructive drop affordance.
     pub removing_app: bool,
+    /// Icon under a touch-down (matched by `IconEntry.id`) plus its current
+    /// press paint: state layer + 0.96 scale from `de-design::motion`.
+    pub press: Option<(&'a str, PressPaint)>,
 }
 
 impl<'a> HomeModel<'a> {
@@ -139,6 +148,7 @@ impl<'a> HomeModel<'a> {
             page: 0,
             page_count: 1,
             removing_app: false,
+            press: None,
         }
     }
 }
@@ -349,16 +359,24 @@ pub fn render_dots(size: Size, t: &Theme, count: usize, page: usize) -> Pixels {
 /// Only the icon grid of one page, on a transparent canvas: the layer the
 /// pager slides while the rest of the home screen stays put.
 #[must_use]
-pub fn render_grid(size: Size, t: &Theme, apps: &[IconEntry]) -> Pixels {
+pub fn render_grid(
+    size: Size,
+    t: &Theme,
+    apps: &[IconEntry],
+    wallpaper: Option<&Pixels>,
+) -> Pixels {
     let mut c = Canvas::new(Size::new(size.w, grid_band_h(size)));
     let top = grid_band_y(size);
+    let g = geo(size);
     for (i, e) in apps.iter().take(PAGE_SIZE).enumerate() {
-        let mut cell = grid_cell(size, i);
+        let abs = grid_cell(size, i);
+        let mut cell = abs;
         cell.y -= top;
         if e.id == GAP_ID {
             draw_gap(&mut c, t, grid_icon(size, cell));
         } else {
-            draw_icon(&mut c, t, size, e, cell);
+            let band = Rect::new(abs.x + (g.cell_w - 160) / 2, abs.y + g.icon + 12, 160, 40);
+            draw_icon(&mut c, t, size, e, cell, None, wallpaper, band);
         }
     }
     c.into_pixels()
@@ -406,8 +424,8 @@ pub fn render_with_hidden(
     chrome::status_bar_on_wallpaper(&mut c, t, &m.status);
 
     // Clock and date, left-aligned, cream on wallpaper (matching status bar).
-    let on_wp = [0xFF, 0xF8, 0xF0, 0xFF];
-    let on_wp_sub = [0xFF, 0xF8, 0xF0, 0xD8];
+    let on_wp = t.on_wallpaper;
+    let on_wp_sub = [on_wp[0], on_wp[1], on_wp[2], 0xD8];
     let g = geo(size);
     let clock_style = text::LabelStyle {
         size: g.clock_size,
@@ -470,23 +488,31 @@ pub fn render_with_hidden(
         if e.id == GAP_ID {
             draw_gap(&mut c, t, grid_icon(size, cell));
         } else if hidden == Some(e.id.as_str()) {
-            let mut entry = e.clone();
-            entry.icon = None;
             // The label remains in place; the tile is a separate texture.
-            if let Some(px) = text::label_clamped(&entry.label, style::label(t.text), 150, 1) {
-                c.blit(
-                    &Pixels::new(
-                        Size::new(px.width() as i32, px.height() as i32),
-                        px.data().to_vec(),
-                    ),
-                    Point::new(
-                        cell.x + (g.cell_w - px.width() as i32) / 2,
-                        cell.y + g.icon + 14,
-                    ),
-                );
-            }
+            let (color, shadow) = wallpaper_label_style(
+                m.wallpaper,
+                Rect::new(cell.x + (g.cell_w - 160) / 2, cell.y + g.icon + 12, 160, 40),
+                t,
+            );
+            blit_wallpaper_label(
+                &mut c,
+                &e.label,
+                color,
+                cell.x + g.cell_w / 2,
+                cell.y + g.icon + 14,
+                shadow,
+            );
         } else {
-            draw_icon(&mut c, t, size, e, cell);
+            draw_icon(
+                &mut c,
+                t,
+                size,
+                e,
+                cell,
+                pressed_for(m.press, &e.id),
+                m.wallpaper,
+                Rect::new(cell.x + (g.cell_w - 160) / 2, cell.y + g.icon + 12, 160, 40),
+            );
         }
     }
 
@@ -548,7 +574,7 @@ pub fn render_with_hidden(
             if e.id == GAP_ID {
                 draw_gap(&mut c, t, r);
             } else if hidden != Some(e.id.as_str()) {
-                chrome::draw_app_icon(&mut c, t, e, r);
+                draw_tile(&mut c, t, e, r, pressed_for(m.press, &e.id));
             }
         }
     }
@@ -565,16 +591,145 @@ fn draw_gap(c: &mut Canvas, t: &Theme, r: Rect) {
     c.fill_rounded_rect(inner, 25.0, t.scrim);
 }
 
-fn draw_icon(c: &mut Canvas, t: &Theme, size: Size, e: &IconEntry, cell: Rect) {
+/// The press paint for `id`, when that icon is the one under the finger.
+fn pressed_for(press: Option<(&str, PressPaint)>, id: &str) -> Option<PressPaint> {
+    press
+        .filter(|(pressed_id, _)| *pressed_id == id)
+        .map(|(_, p)| p)
+}
+
+/// Draw one app tile with its press feedback: the tile scales about its
+/// centre and a content-colour state layer fades in over it.
+fn draw_tile(c: &mut Canvas, t: &Theme, e: &IconEntry, r: Rect, press: Option<PressPaint>) {
+    let Some(p) = press else {
+        chrome::draw_app_icon(c, t, e, r);
+        return;
+    };
+    let scaled = p.scaled_rect(r);
+    chrome::draw_app_icon(c, t, e, scaled);
+    let radius = tokens::ICON_TILE_RADIUS * (scaled.w as f32 / 96.0);
+    c.fill_rounded_rect(scaled, radius, p.layer_rgba(t.on_wallpaper));
+}
+
+#[allow(clippy::too_many_arguments)] // one tile: canvas, theme, geometry, press, wallpaper band
+fn draw_icon(
+    c: &mut Canvas,
+    t: &Theme,
+    size: Size,
+    e: &IconEntry,
+    cell: Rect,
+    press: Option<PressPaint>,
+    wallpaper: Option<&Pixels>,
+    band: Rect,
+) {
     let g = geo(size);
-    chrome::draw_app_icon(c, t, e, grid_icon(size, cell));
-    if let Some(px) = text::label_clamped(&e.label, style::label(t.text), 150, 1) {
-        let (w, h) = (px.width() as i32, px.height() as i32);
-        c.blit(
-            &Pixels::new(Size::new(w, h), px.data().to_vec()),
-            Point::new(cell.x + (g.cell_w - w) / 2, cell.y + g.icon + 14),
-        );
+    draw_tile(c, t, e, grid_icon(size, cell), press);
+    let (color, shadow) = wallpaper_label_style(wallpaper, band, t);
+    blit_wallpaper_label(
+        c,
+        &e.label,
+        color,
+        cell.x + g.cell_w / 2,
+        cell.y + g.icon + 14,
+        shadow,
+    );
+}
+
+/// Draw an icon label over the wallpaper: pick whichever of the cream
+/// [`Theme::on_wallpaper`] and the theme text colour contrasts more with the
+/// wallpaper band behind the label, add a 1 px 40 % drop shadow for the cream
+/// case, and centre it on `center_x`.
+fn blit_wallpaper_label(
+    c: &mut Canvas,
+    label: &str,
+    color: [u8; 4],
+    center_x: i32,
+    y: i32,
+    shadow: bool,
+) {
+    let Some(px) = text::label_clamped(label, style::label(color), 150, 1) else {
+        return;
+    };
+    let (w, h) = (px.width() as i32, px.height() as i32);
+    let x = center_x - w / 2;
+    if shadow {
+        if let Some(sh) = text::label_clamped(label, style::label(LABEL_SHADOW), 150, 1) {
+            let sp = Pixels::new(
+                Size::new(sh.width() as i32, sh.height() as i32),
+                sh.data().to_vec(),
+            );
+            c.blit(&sp, Point::new(x, y + 1));
+        }
     }
+    c.blit(
+        &Pixels::new(Size::new(w, h), px.data().to_vec()),
+        Point::new(x, y),
+    );
+}
+
+/// Relative luminance of one straight RGBA colour (WCAG).
+fn relative_luminance(c: [u8; 4]) -> f64 {
+    fn channel(v: u8) -> f64 {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(c[0]) + 0.7152 * channel(c[1]) + 0.0722 * channel(c[2])
+}
+
+/// Contrast of `fg` against a backdrop of known luminance.
+fn contrast_on(fg: [u8; 4], bg_luminance: f64) -> f64 {
+    let fg_l = relative_luminance(fg);
+    let (hi, lo) = if fg_l >= bg_luminance {
+        (fg_l, bg_luminance)
+    } else {
+        (bg_luminance, fg_l)
+    };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Label colour for the wallpaper pixels under `band`, and whether it needs
+/// the drop shadow. Ember runs from dark plum at the top to a pale cream at
+/// the bottom, so one fixed label colour cannot be readable on every row.
+fn wallpaper_label_style(wallpaper: Option<&Pixels>, band: Rect, t: &Theme) -> ([u8; 4], bool) {
+    let slim = |c: [u8; 4]| relative_luminance(c);
+    let Some(px) = wallpaper else {
+        return (t.on_wallpaper, true);
+    };
+    let x0 = band.x.max(0).min(px.size.w);
+    let x1 = (band.x + band.w).max(0).min(px.size.w);
+    let y0 = band.y.max(0).min(px.size.h);
+    let y1 = (band.y + band.h).max(0).min(px.size.h);
+    if x1 <= x0 || y1 <= y0 {
+        return (t.on_wallpaper, true);
+    }
+    // Sample every 4th pixel: a label band is ~160x40, so this stays cheap
+    // per shell raster while covering the whole area.
+    let (mut sum, mut n) = (0.0f64, 0u32);
+    for y in (y0..y1).step_by(4) {
+        for x in (x0..x1).step_by(4) {
+            let i = ((y * px.size.w + x) * 4) as usize;
+            let c = [px.data[i], px.data[i + 1], px.data[i + 2], px.data[i + 3]];
+            sum += slim(c);
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return (t.on_wallpaper, true);
+    }
+    let bg_l = sum / f64::from(n);
+    // Both `text` tokens are light in the dark map, so the dark-on-accent
+    // ink is the fallback that keeps labels readable on ember's pale band.
+    let mut best = (t.on_wallpaper, true);
+    for (candidate, shadow) in [(t.text, false), (t.text_on_accent, false)] {
+        if contrast_on(candidate, bg_l) > contrast_on(best.0, bg_l) {
+            best = (candidate, shadow);
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -599,6 +754,36 @@ mod tests {
             dock_icon(Size::new(720, 1600), shelf, 0, 1).x + DOCK_ICON / 2,
             360
         );
+    }
+
+    #[test]
+    fn pressed_icon_paints_a_state_layer_and_scaled_tile() {
+        use crate::press::PressPaint;
+        let apps = [IconEntry::new("rabbiz-files", "Files")];
+        let size = Size::new(720, 1600);
+        let t = tokens::DEFAULT;
+        let s = Strings::default();
+        let rest = render(size, &s, &t, &HomeModel::demo("09:41", &apps));
+        let mut m = HomeModel::demo("09:41", &apps);
+        m.press = Some((
+            "rabbiz-files",
+            PressPaint {
+                progress: 1.0,
+                dragging: false,
+                active: true,
+                reduced_motion: false,
+            },
+        ));
+        let pressed = render(size, &s, &t, &m);
+        assert_ne!(rest.data, pressed.data);
+        // Something changed inside the first grid cell.
+        let cell = grid_cell(size, 0);
+        let sample = Point::new(cell.x + cell.w / 2, cell.y + 20);
+        let at = |px: &Pixels| {
+            let i = (sample.y * size.w + sample.x) as usize * 4;
+            [px.data[i], px.data[i + 1], px.data[i + 2], px.data[i + 3]]
+        };
+        assert_ne!(at(&rest), at(&pressed));
     }
 
     #[test]
@@ -716,7 +901,7 @@ mod tests {
     fn grid_layer_is_transparent_outside_icons() {
         let size = Size::new(720, 1600);
         let apps = vec![IconEntry::new("a", "A")];
-        let px = render_grid(size, &tokens::DEFAULT, &apps);
+        let px = render_grid(size, &tokens::DEFAULT, &apps, None);
         assert_eq!(px.size, Size::new(720, grid_band_h(Size::new(720, 1600))));
         // The strip corner away from the first icon is untouched.
         assert_eq!(

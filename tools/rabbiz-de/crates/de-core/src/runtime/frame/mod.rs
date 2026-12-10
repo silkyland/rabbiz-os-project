@@ -128,6 +128,7 @@ impl Run {
         }
         self.de.advance_morph(t0);
         self.de.advance_home(t0);
+        self.de.advance_press(t0);
         self.de.advance_recents_fade(t0);
         self.de.advance_nav_recents_drag(t0);
         self.de.advance_nav_bar(t0);
@@ -478,6 +479,7 @@ impl Run {
                 .as_ref()
                 .and_then(|morph| morph.next_frame_at(interval)),
             self.de.home_wake_at(interval),
+            self.de.press_wake_at(interval),
             self.de.panel_wake_at(interval),
             self.de.lock_wake_at(interval),
             self.de.power.wake_at(now),

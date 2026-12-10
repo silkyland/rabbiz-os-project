@@ -48,6 +48,7 @@ impl De {
             }
             if self.pointer_shell_owned(pos) {
                 self.pointer_press = Some((pos, button));
+                self.press_start(api_point(pos));
                 return;
             }
             if let Some(target) = self.surface_under(pos).and_then(|hit| hit.keyboard_target) {
@@ -61,7 +62,10 @@ impl De {
             if let Some((down_pos, down_button)) = self.pointer_press.take() {
                 let moved = ((pos.x - down_pos.x).powi(2) + (pos.y - down_pos.y).powi(2)).sqrt();
                 if down_button == button && moved <= 12.0 {
+                    self.press_release();
                     self.pointer_tap(down_pos, time);
+                } else {
+                    self.press_cancel();
                 }
                 return;
             }

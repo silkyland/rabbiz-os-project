@@ -7,6 +7,7 @@ use de_paint::{text, Canvas};
 
 use crate::chrome::{self, style, IconEntry, StatusInfo};
 use crate::i18n::Strings;
+use crate::press::PressPaint;
 
 const COLS: i32 = 4;
 const CELL_W: i32 = 168;
@@ -172,11 +173,12 @@ pub fn render(
     apps: &[IconEntry],
     scroll_px: i32,
 ) -> Pixels {
-    render_with_query(size, s, t, status, &[], apps, "", false, scroll_px)
+    render_with_query(size, s, t, status, &[], apps, "", false, scroll_px, None)
 }
 
 /// Render the drawer with a Recent/Frequent row, live search query + caret,
-/// and a 4-column app grid.
+/// and a 4-column app grid. `press` is the icon under a touch-down, matched
+/// by app id, with its state layer + scale.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn render_with_query(
@@ -189,6 +191,7 @@ pub fn render_with_query(
     query: &str,
     show_caret: bool,
     scroll_px: i32,
+    press: Option<(&str, PressPaint)>,
 ) -> Pixels {
     let mut c = Canvas::filled(size, t.canvas);
 
@@ -262,6 +265,7 @@ pub fn render_with_query(
                 y,
                 vis_top,
                 vis_bot,
+                press,
             );
             y += rows_for(recent_slice.len()) * CELL_H + SECTION_GAP;
         }
@@ -283,7 +287,7 @@ pub fn render_with_query(
                 );
             }
             y += HEADER_H;
-            draw_grid_slice(&mut gc, t, &filtered, x0, y, vis_top, vis_bot);
+            draw_grid_slice(&mut gc, t, &filtered, x0, y, vis_top, vis_bot, press);
         }
 
         c.blit(&gc.into_pixels(), view.origin());
@@ -300,6 +304,7 @@ pub fn render_with_query(
     c.into_pixels()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_grid_slice(
     gc: &mut Canvas,
     t: &Theme,
@@ -308,6 +313,7 @@ fn draw_grid_slice(
     start_y: i32,
     vis_top: i32,
     vis_bot: i32,
+    press: Option<(&str, PressPaint)>,
 ) {
     for (i, e) in items.iter().enumerate() {
         let row = i as i32 / COLS;
@@ -322,7 +328,14 @@ fn draw_grid_slice(
         let ly = cy - vis_top;
         let cx = x0 + col * CELL_W;
         let icon_r = Rect::new(cx + (CELL_W - ICON) / 2, ly + 8, ICON, ICON);
-        chrome::draw_app_icon(gc, t, e, icon_r);
+        if let Some((_, p)) = press.filter(|(id, _)| e.id.as_str() == *id) {
+            let scaled = p.scaled_rect(icon_r);
+            chrome::draw_app_icon(gc, t, e, scaled);
+            let radius = tokens::ICON_TILE_RADIUS * (scaled.w as f32 / 96.0);
+            gc.fill_rounded_rect(scaled, radius, p.layer_rgba(t.text));
+        } else {
+            chrome::draw_app_icon(gc, t, e, icon_r);
+        }
         if let Some(px) = text::label_clamped(&e.label, style::label(t.text), CELL_W - 14, 1) {
             let pw = px.width() as i32;
             let ph = px.height() as i32;

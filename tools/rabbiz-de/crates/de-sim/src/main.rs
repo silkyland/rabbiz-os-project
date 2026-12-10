@@ -87,6 +87,7 @@ fn render_scene(name: &str, size: Size, s: &de_ui::i18n::Strings) -> Option<Pixe
                 page: 0,
                 page_count: 2,
                 removing_app: false,
+                press: None,
             };
             Some(de_ui::home::render(size, s, t, &m))
         }

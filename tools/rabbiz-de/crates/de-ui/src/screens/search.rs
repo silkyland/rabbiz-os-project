@@ -11,6 +11,7 @@ use de_paint::{text, Canvas};
 use crate::chrome::{self, style, IconEntry};
 use crate::i18n::Strings;
 use crate::interaction::universal_search::{self, SearchResult};
+use crate::press::PressPaint;
 
 const FIELD_Y: i32 = 96;
 const FIELD_H: i32 = 72;
@@ -76,10 +77,11 @@ pub struct SearchRow {
 /// them by kind in the order they appear.
 #[must_use]
 pub fn render(size: Size, s: &Strings, t: &Theme, query: &str, rows: &[SearchRow]) -> Pixels {
-    render_with_caret(size, s, t, query, rows, !query.is_empty())
+    render_with_caret(size, s, t, query, rows, !query.is_empty(), None)
 }
 
 /// Render the search overlay with explicit caret visibility (for blinking `|`).
+/// `press` is the result row under a touch-down plus its press paint.
 #[must_use]
 pub fn render_with_caret(
     size: Size,
@@ -88,6 +90,7 @@ pub fn render_with_caret(
     query: &str,
     rows: &[SearchRow],
     show_caret: bool,
+    press: Option<(usize, PressPaint)>,
 ) -> Pixels {
     let mut c = Canvas::filled(size, t.bg);
     c.fill_rect(Rect::new(0, 0, size.w, size.h), t.scrim);
@@ -174,7 +177,11 @@ pub fn render_with_caret(
             }
             let card = rects[i];
             c.fill_rounded_rect(card, tokens::RADIUS_ROW, t.surface1);
-            let icon_r = row_icon(card);
+            let pressed = press.filter(|(index, _)| *index == i).map(|(_, p)| p);
+            if let Some(p) = pressed {
+                c.fill_rounded_rect(card, tokens::RADIUS_ROW, p.layer_rgba(t.text));
+            }
+            let icon_r = pressed.map_or_else(|| row_icon(card), |p| p.scaled_rect(row_icon(card)));
             if row.kind == SearchKind::Action && row.icon.is_none() {
                 c.fill_rounded_rect(icon_r, tokens::RADIUS_PILL, t.accent_dim);
                 chrome::draw_ink_centered(

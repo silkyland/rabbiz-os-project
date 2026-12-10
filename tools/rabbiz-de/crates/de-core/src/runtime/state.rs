@@ -262,6 +262,8 @@ pub struct De {
     pub(crate) shell_menu: Option<crate::shell_menu::ShellMenu>,
     /// Finger-tracked home pager + icon rearrange (`home_ui.rs`).
     pub(crate) home_ui: crate::home_ui::HomeUi,
+    /// Touch-down press feedback (state layer + press scale, `press_ui.rs`).
+    pub(crate) press: crate::press_ui::PressFx,
     /// Notification panel and quick actions (`panel_ui.rs`).
     pub(crate) panels: crate::panel_ui::PanelUi,
     pub(crate) navigation: crate::navigation::Navigation,
@@ -769,6 +771,7 @@ pub fn init(flags: &Flags, display: &mut Display<De>) -> Result<De, InitError> {
         popup_grab: None,
         shell_menu: None,
         home_ui: crate::home_ui::HomeUi::new(),
+        press: crate::press_ui::PressFx::new(),
         panels: {
             let mut p = crate::panel_ui::PanelUi::new();
             p.pull.set_reach(de_ui::pull::reach_for(out_h));

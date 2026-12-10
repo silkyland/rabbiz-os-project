@@ -35,6 +35,11 @@ pub struct Theme {
     pub icon_tile: [u8; 4],
     /// First-party icon glyph color.
     pub icon_glyph: [u8; 4],
+    /// Text and labels drawn directly over a wallpaper, where the theme
+    /// text colour would be unreadable (Launcher3 pattern). Cream in both
+    /// maps so one value works over ember's dark and mid bands; labels add
+    /// a 1 px 40 % shadow for local contrast.
+    pub on_wallpaper: [u8; 4],
 }
 
 /// Dark "plum" theme (plan §7.17 base).
@@ -62,6 +67,7 @@ pub const DARK: Theme = Theme {
     shadow: [0x08, 0x04, 0x0A, 0x59],
     icon_tile: [0xDA, 0xC9, 0xB3, 0xFF],
     icon_glyph: [0x30, 0x21, 0x35, 0xFF],
+    on_wallpaper: [0xFF, 0xF8, 0xF0, 0xFF],
 };
 
 /// Light "Cream Glass" theme — the owner-preferred v1 default (plan
@@ -95,8 +101,9 @@ pub const LIGHT: Theme = Theme {
     glass_hi: [0xFF, 0xFF, 0xFF, 0x80],
     // plum ~6% shadow base (0 10 30 -5 plum 6%).
     shadow: [0x30, 0x21, 0x35, 0x0F],
-    icon_tile: [0xDA, 0xC9, 0xB3, 0xFF],  // cream-400 sand tile
-    icon_glyph: [0x30, 0x21, 0x35, 0xFF], // plum glyph
+    icon_tile: [0xDA, 0xC9, 0xB3, 0xFF],    // cream-400 sand tile
+    icon_glyph: [0x30, 0x21, 0x35, 0xFF],   // plum glyph
+    on_wallpaper: [0xFF, 0xF8, 0xF0, 0xFF], // cream on wallpaper (clock, labels)
 };
 
 /// The default theme for v1: light Cream Glass (owner preference, Decision 9).

@@ -36,6 +36,22 @@ impl De {
             self.lock_gesture(ev);
             return;
         }
+        // Press feedback bookkeeping: a drag/scroll cancels it, a release
+        // reverses it. Taps and long-presses are released in their own arms.
+        match ev {
+            GestureEvent::Progress { .. } => self.press_cancel(),
+            GestureEvent::Released { .. }
+            | GestureEvent::NavReleased { .. }
+            | GestureEvent::Cancelled
+            | GestureEvent::HoldDrop { .. }
+            | GestureEvent::Recognized(Gesture::Tap { .. } | Gesture::LongPress { .. }) => {
+                self.press_release();
+            }
+            GestureEvent::Recognized(_) | GestureEvent::NavPaused | GestureEvent::NavResumed => {
+                self.press_cancel()
+            }
+            GestureEvent::Started { .. } | GestureEvent::HoldDrag { .. } => {}
+        }
         let g = match ev {
             GestureEvent::Progress {
                 zone: Zone::NavBar,
@@ -159,6 +175,9 @@ impl De {
                 }
                 self.panel_touch_started(pos);
                 self.home_touch_started();
+                if zone == Zone::Content {
+                    self.press_start(pos);
+                }
                 return;
             }
             GestureEvent::NavPaused => {

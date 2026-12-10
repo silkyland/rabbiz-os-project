@@ -336,6 +336,8 @@ impl De {
             pos,
             target: None,
         });
+        // A lifted icon shows the dragged 16 % state layer, not 10 %.
+        self.press_drag();
         self.home_dirty();
         true
     }
@@ -428,6 +430,7 @@ impl De {
         let s = self.strings.clone();
         let (status, date) = self.shell_meta();
         let prefs = self.app_prefs.prefs().clone();
+        let wallpaper = self.wallpaper_for(&prefs.wallpaper_id, size);
         let grid: Vec<String> = self
             .catalog
             .home_order(&prefs)
@@ -471,6 +474,7 @@ impl De {
                 page: 0,
                 page_count: 1, // dots travel as their own layer
                 removing_app,
+                press: None,
             };
             self.home_ui.layers = Some(Layers {
                 key,
@@ -504,7 +508,7 @@ impl De {
                 .cloned()
                 .collect();
             let icons = self.app_icons(&ids);
-            let px = home::render_grid(size, &t, &icons);
+            let px = home::render_grid(size, &t, &icons, Some(&wallpaper));
             if let Some(l) = self.home_ui.layers.as_mut() {
                 l.pages.insert(p, px);
             }

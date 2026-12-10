@@ -51,6 +51,7 @@ impl De {
                 let recent = self.recent_drawer_icons();
                 let ids = self.visible_ids();
                 let apps = self.app_icons(&ids);
+                let press = self.press_drawer_view();
                 let blink = !self.navigation.search_query.is_empty()
                     && (self.started.elapsed().as_millis() / 530) % 2 == 0;
                 de_ui::drawer::render_with_query(
@@ -63,10 +64,12 @@ impl De {
                     &self.navigation.search_query,
                     blink,
                     self.navigation.drawer_scroll,
+                    press.as_ref().map(|(id, p)| (id.as_str(), *p)),
                 )
             }
             Screen::Search => {
                 let rows = self.search_rows();
+                let press = self.press_search_view();
                 let blink = (self.started.elapsed().as_millis() / 530) % 2 == 0;
                 de_ui::search::render_with_caret(
                     size,
@@ -75,6 +78,7 @@ impl De {
                     &self.navigation.search_query,
                     &rows,
                     blink,
+                    press,
                 )
             }
             Screen::Shade => de_ui::shade::render(size, &s, &t, &status.clock),
@@ -254,6 +258,7 @@ impl De {
             .collect();
         let apps = self.app_icons(&page_ids);
         let dock = self.app_icons(&dock_ids);
+        let press = self.press_home_view();
         let clock = status.clock.clone();
         let date = date.to_owned();
         let m = de_ui::home::HomeModel {
@@ -269,6 +274,7 @@ impl De {
             removing_app: drag
                 .as_ref()
                 .is_some_and(|(_, target)| *target == Some(de_ui::home::DropTarget::Remove)),
+            press: press.as_ref().map(|(id, p)| (id.as_str(), *p)),
         };
         de_ui::home::render(size, s, t, &m)
     }
