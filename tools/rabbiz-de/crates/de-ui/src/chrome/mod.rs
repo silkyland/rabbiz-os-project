@@ -21,6 +21,47 @@ pub fn content_w(size: Size) -> i32 {
     size.w - MARGIN * 2
 }
 
+/// Touch geometry in real dp: 48 dp is 84 px on the A21s 280 dpi panel.
+/// The installed device profile supplies the density; an unknown density
+/// keeps the 1 px per dp fallback from [`de_design::metrics::Metrics`].
+pub mod touch {
+    use std::sync::OnceLock;
+
+    use de_api::{Rect, Size};
+    use de_design::metrics::Metrics;
+    use de_design::motion::FormFactor;
+
+    fn device() -> (FormFactor, u16) {
+        static DEVICE: OnceLock<(FormFactor, u16)> = OnceLock::new();
+        *DEVICE.get_or_init(|| {
+            let profile =
+                de_config::device_profile::DeviceProfile::load().unwrap_or_default();
+            (
+                FormFactor::from_profile_name(&profile.display.form_factor),
+                profile.display.density_dpi,
+            )
+        })
+    }
+
+    fn metrics(bounds: Size) -> Metrics {
+        let (form_factor, density_dpi) = device();
+        Metrics::for_display_with_density(bounds, form_factor, density_dpi)
+    }
+
+    /// Minimum accessible touch size in px for this display.
+    #[must_use]
+    pub fn minimum_target(bounds: Size) -> i32 {
+        metrics(bounds).minimum_target
+    }
+
+    /// Expand a painted control into its centered 48 dp hit target, clamped
+    /// to the display bounds.
+    #[must_use]
+    pub fn expand(visual: Rect, bounds: Size) -> Rect {
+        metrics(bounds).hit_target(visual, bounds)
+    }
+}
+
 /// Label style helpers bound to the type scale.
 pub mod style {
     use de_paint::text::LabelStyle;

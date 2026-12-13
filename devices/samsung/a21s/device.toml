@@ -9,6 +9,7 @@ name = "exynos850"              # S5E3830; shared drivers: socs/exynos850/driver
 [display]
 width_px  = 720
 height_px = 1600
+density_dpi = 280
 form_factor = "handset"
 
 [boot]

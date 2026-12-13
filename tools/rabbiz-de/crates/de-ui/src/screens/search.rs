@@ -14,7 +14,9 @@ use crate::interaction::universal_search::{self, SearchResult};
 use crate::press::PressPaint;
 
 const FIELD_Y: i32 = 96;
-const FIELD_H: i32 = 72;
+const FIELD_H: i32 = 84;
+/// Result row height: 48 dp at 280 dpi. Icons and type stay as painted.
+const ROW_H: i32 = 84;
 const ROWS_GAP: i32 = 24;
 const CALC_PILL_GAP_TOP: i32 = 16;
 const CALC_PILL_H: i32 = 64;
@@ -115,7 +117,7 @@ pub fn render_with_caret(
         shown,
         &style::body(col),
         field.x + 64,
-        field.y + 20,
+        field.y + (field.h - 34) / 2,
         Some(field.w - 88),
     );
     if show_caret {
@@ -203,7 +205,7 @@ pub fn render_with_caret(
                 &row.title,
                 &style::body(t.text),
                 card.x + 80,
-                card.y + 14,
+                card.y + 16,
                 Some(card.w - 100),
             );
             if !row.subtitle.is_empty() {
@@ -212,7 +214,7 @@ pub fn render_with_caret(
                     &row.subtitle,
                     &style::caption(t.text3),
                     card.x + 80,
-                    card.y + 46,
+                    card.y + 48,
                     Some(card.w - 100),
                 );
             }
@@ -231,7 +233,7 @@ pub fn render_with_caret(
 }
 
 fn row_icon(card: Rect) -> Rect {
-    Rect::new(card.x + 12, card.y + 14, 52, 52)
+    Rect::new(card.x + 12, card.y + 16, 52, 52)
 }
 
 /// Painted icon bounds for a visible search result (without inline calc offset).
@@ -265,11 +267,11 @@ fn row_rects_from_y(size: Size, rows: &[SearchRow], mut y: i32) -> Vec<Rect> {
             if row.kind != kind {
                 continue;
             }
-            if y + 80 > size.h - 120 {
+            if y + ROW_H > size.h - 120 {
                 break;
             }
-            rects[i] = Rect::new(chrome::MARGIN, y, chrome::content_w(size), 80);
-            y += 80 + 12;
+            rects[i] = Rect::new(chrome::MARGIN, y, chrome::content_w(size), ROW_H);
+            y += ROW_H + 12;
         }
         y += 8;
     }
@@ -296,7 +298,10 @@ fn row_rects_for_query(size: Size, query: &str, rows: &[SearchRow]) -> Vec<Rect>
 pub fn hit_test(size: Size, rows: &[SearchRow], pos: de_api::Point) -> Option<usize> {
     row_rects(size, rows)
         .iter()
-        .position(|r| !r.is_empty() && r.contains(pos))
+        .position(|r| {
+            let r = chrome::touch::expand(*r, size);
+            !r.is_empty() && r.contains(pos)
+        })
 }
 
 /// Which result row `pos` tapped (index into `rows`), accounting for any inline
@@ -310,7 +315,10 @@ pub fn hit_test_for_query(
 ) -> Option<usize> {
     row_rects_for_query(size, query, rows)
         .iter()
-        .position(|r| !r.is_empty() && r.contains(pos))
+        .position(|r| {
+            let r = chrome::touch::expand(*r, size);
+            !r.is_empty() && r.contains(pos)
+        })
 }
 
 #[cfg(test)]

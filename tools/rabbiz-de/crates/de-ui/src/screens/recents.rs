@@ -235,7 +235,7 @@ pub fn render_backdrop(
             s.get("recents.clear_all"),
             &style::label(t.text),
             r.x + r.w / 2,
-            r.y + 20,
+            r.y + (r.h - 28) / 2,
         );
     }
     chrome::nav_pill(&mut c, t);
@@ -320,7 +320,7 @@ pub fn render_at_pos(
             s.get("recents.clear_all"),
             &style::label(t.text),
             r.x + r.w / 2,
-            r.y + 20,
+            r.y + (r.h - 28) / 2,
         );
     }
     chrome::nav_pill(&mut c, t);
@@ -360,15 +360,15 @@ fn clear_all_rect(size: Size) -> Rect {
     let pill_w = 220;
     Rect::new(
         (size.w - pill_w) / 2,
-        size.h - chrome::NAV_H - 84,
+        size.h - chrome::NAV_H - 100,
         pill_w,
-        68,
+        84,
     )
 }
 
 #[must_use]
 pub fn hit_test(size: Size, count: usize, index: f32, pos: Point) -> Option<RecentsHit> {
-    if count > 1 && clear_all_rect(size).contains(pos) {
+    if count > 1 && chrome::touch::expand(clear_all_rect(size), size).contains(pos) {
         return Some(RecentsHit::ClearAll);
     }
     (0..count)

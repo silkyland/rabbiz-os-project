@@ -21,7 +21,7 @@ pub fn search_rect(size: Size) -> Rect {
         chrome::MARGIN,
         chrome::STATUS_H + 16,
         chrome::content_w(size),
-        56,
+        98,
     )
 }
 
@@ -215,7 +215,7 @@ pub fn render_with_query(
         shown,
         &style::label(col),
         sf.x + 60,
-        sf.y + 15,
+        sf.y + (sf.h - 28) / 2,
         Some(sf.w - 84),
     );
     if show_caret {
@@ -370,7 +370,7 @@ pub fn hit_test_with_query(
     scroll_px: i32,
     pos: Point,
 ) -> Option<DrawerHit> {
-    if search_rect(size).contains(pos) {
+    if chrome::touch::expand(search_rect(size), size).contains(pos) {
         return Some(DrawerHit::Search);
     }
     let view = view_rect(size);

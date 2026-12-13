@@ -78,7 +78,7 @@ fn geo(size: Size) -> Geo {
             dock: Rect::new(16, size.h - 156, size.w - 32, 112),
             dock_radius: 48.0,
             search,
-            pill: Rect::new(search.x + search.w + 16, search.y + 18, 220, 56),
+            pill: Rect::new(search.x + search.w + 16, search.y + 18, 220, 84),
             clock_xy: (LEFT - 2, 60),
             clock_size: 96.0,
             date_xy: (LEFT, 164),
@@ -97,7 +97,7 @@ fn geo(size: Size) -> Geo {
             dock: Rect::new(16, size.h - 220, size.w - 32, 150),
             dock_radius: 60.0,
             search: Rect::new(LEFT, SEARCH_CARD_Y, size.w - LEFT * 2, SEARCH_CARD_H),
-            pill: Rect::new((size.w - 200) / 2, size.h - 308, 200, 56),
+            pill: Rect::new((size.w - 200) / 2, size.h - 308, 200, 84),
             clock_xy: (LEFT - 4, 118),
             clock_size: 156.0,
             date_xy: (LEFT, 318),
@@ -245,10 +245,10 @@ pub fn focus_rect(size: Size, hit: HomeHit, dock_len: usize) -> Option<Rect> {
 /// [`crate::gestures::Gesture::Tap`].
 #[must_use]
 pub fn hit_test(size: Size, pos: Point, apps_on_page: usize, dock_len: usize) -> Option<HomeHit> {
-    if search_card(size).contains(pos) {
+    if chrome::touch::expand(search_card(size), size).contains(pos) {
         return Some(HomeHit::Search);
     }
-    if drawer_pill(size).contains(pos) {
+    if chrome::touch::expand(drawer_pill(size), size).contains(pos) {
         return Some(HomeHit::Drawer);
     }
     for i in 0..apps_on_page.min(PAGE_SIZE) {
@@ -553,7 +553,7 @@ pub fn render_with_hidden(
             t.text
         }),
         pill.x + 72,
-        pill.y + 11,
+        pill.y + (pill.h - 28) / 2,
         None,
     );
 

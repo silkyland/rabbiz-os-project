@@ -14,6 +14,9 @@ pub struct DeviceProfile {
 #[serde(default)]
 pub struct DisplayProfile {
     pub form_factor: String,
+    /// Physical pixel density. `0` means unknown; layout then falls back to
+    /// 1 px per dp instead of inventing a density.
+    pub density_dpi: u16,
 }
 
 impl DeviceProfile {
@@ -52,5 +55,21 @@ mod tests {
             let profile = DeviceProfile::from_path(&path).expect("checked-in device profile");
             assert_eq!(profile.display.form_factor, form_factor);
         }
+    }
+
+    #[test]
+    fn reads_density_from_checked_in_profiles_and_defaults_to_zero() {
+        let a21s = device("samsung/a21s");
+        assert_eq!(a21s.display.density_dpi, 280);
+        // muyu has no measured display yet, so density stays unknown.
+        assert_eq!(device("xiaomi/muyu").display.density_dpi, 0);
+    }
+
+    fn device(name: &str) -> DeviceProfile {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../devices")
+            .join(name)
+            .join("device.toml");
+        DeviceProfile::from_path(&path).expect("checked-in device profile")
     }
 }
