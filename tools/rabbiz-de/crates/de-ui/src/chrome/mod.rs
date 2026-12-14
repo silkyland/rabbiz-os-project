@@ -404,8 +404,17 @@ fn status_bar_fg(c: &mut Canvas, t: &Theme, info: &StatusInfo, fg: [u8; 4]) {
     // wifi, ringer, bt, dnd, airplane, alarm — the AOSP system-icons order.
     let mut x = w - MARGIN;
     if let Some(pct) = info.battery_pct {
+        // One colour for the number and glyph, so a low battery reads as a
+        // single red unit instead of a red icon beside a plum number.
+        let col = if info.charging {
+            t.accent
+        } else if pct < 15 {
+            t.danger
+        } else {
+            fg
+        };
         let label = format!("{pct}");
-        if let Some(px) = text::label(&label, style::label(fg), None) {
+        if let Some(px) = text::label(&label, style::label(col), None) {
             let (bw, bh) = (px.width() as i32, px.height() as i32);
             x -= bw;
             c.blit(
@@ -414,13 +423,6 @@ fn status_bar_fg(c: &mut Canvas, t: &Theme, info: &StatusInfo, fg: [u8; 4]) {
             );
         }
         let g = battery_glyph(pct, info.charging, info.battery_full);
-        let col = if info.charging {
-            t.accent
-        } else if pct < 15 {
-            t.danger
-        } else {
-            fg
-        };
         let r = draw(c, g, &ic(col), x - 26, 14, None);
         x = r.x - 8;
     }
@@ -648,6 +650,20 @@ mod tests {
             .count()
     }
 
+    fn danger_in(px: &de_api::Pixels, rect: Rect, danger: [u8; 4]) -> usize {
+        let (w, h) = (px.size.w, px.size.h);
+        let mut n = 0;
+        for y in rect.y.max(0)..rect.bottom().min(h) {
+            for x in rect.x.max(0)..rect.right().min(w) {
+                let i = ((y * w + x) * 4) as usize;
+                if px.data[i..i + 4] == danger {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
     #[test]
     fn low_battery_uses_danger_glyph_and_high_battery_does_not() {
         let t = &de_design::tokens::DEFAULT;
@@ -671,6 +687,26 @@ mod tests {
             0,
             "95% must not paint the danger colour"
         );
+
+        // The number and glyph must share the danger colour.
+        let label = text::label("5", style::label(t.danger), None).expect("label raster");
+        let label_rect = Rect::new(
+            720 - MARGIN - label.width() as i32,
+            14,
+            label.width() as i32,
+            label.height() as i32,
+        );
+        let glyph_rect = Rect::new(label_rect.x - 26, 14, 22, 22);
+        assert!(
+            danger_in(&low_px, label_rect, t.danger) > 0,
+            "5% label should be danger-coloured"
+        );
+        assert!(
+            danger_in(&low_px, glyph_rect, t.danger) > 0,
+            "5% glyph should be danger-coloured"
+        );
+        assert_eq!(danger_in(&high_px, label_rect, t.danger), 0);
+        assert_eq!(danger_in(&high_px, glyph_rect, t.danger), 0);
     }
 
     #[test]
