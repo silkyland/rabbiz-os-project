@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Phone
+GenericName=Dialer
+Comment=Make phone calls (rabbiz-shell)
+Exec=rabbiz-dialer
+Icon=com.devded.rabbiz.apps.dialer
+StartupWMClass=com.devded.rabbiz.apps.dialer
+Categories=Network;Telephony;
+Terminal=false
+StartupNotify=true

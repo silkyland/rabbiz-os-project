@@ -1168,7 +1168,7 @@ mod tests {
 
 impl AppState for PhotosApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-photos"
+        rabbiz_app_kit::identity::PHOTOS
     }
 
     fn title(&self) -> &'static str {

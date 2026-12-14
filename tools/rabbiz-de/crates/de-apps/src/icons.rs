@@ -102,7 +102,8 @@ pub fn lookup(icon_name: &str) -> Option<PathBuf> {
 /// `a21s-*` ids count too so pre-rename entries keep their branding).
 #[must_use]
 pub fn is_rabbiz_app(desktop_id: &str) -> bool {
-    desktop_id.strip_prefix("rabbiz-").is_some() || desktop_id.strip_prefix("a21s-").is_some()
+    matches!(desktop_id, "rabbiz-de" | "a21s-de" | de_config::identity::DE)
+        || !de_config::identity::aliases(de_config::identity::canonical(desktop_id)).is_empty()
 }
 
 /// Rasterize the icon for `desktop_id` + `icon_name` + display `label`

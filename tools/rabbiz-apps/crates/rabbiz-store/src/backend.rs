@@ -77,7 +77,8 @@ pub fn desktop_exists(desktop_id: &str) -> bool {
     for d in data_dirs.split(':').filter(|d| !d.is_empty()) {
         dirs.push(Path::new(d).join("applications"));
     }
-    dirs.into_iter().any(|d| d.join(&name).is_file())
+    dirs.into_iter().any(|d| d.join(&name).is_file() ||
+        rabbiz_app_kit::identity::aliases(desktop_id).iter().any(|alias| d.join(format!("{alias}.desktop")).is_file()))
 }
 
 /// Notify the running `rabbiz-de` compositor to rescan `.desktop` files immediately.
@@ -271,11 +272,19 @@ pub fn install_curated_rbz_app_in(
     let apps_dir = data_home.join("applications");
     let icons_dir = data_home.join("icons/hicolor/scalable/apps");
     let bin_dir = data_home.join("bin");
+    let id = rabbiz_app_kit::identity::canonical(id);
     let desktop_path = apps_dir.join(format!("{id}.desktop"));
     let icon_path = icons_dir.join(format!("{id}.svg"));
     let bin_path = bin_dir.join(id);
 
     if !install {
+        if id == rabbiz_app_kit::identity::WEATHER {
+            for alias in rabbiz_app_kit::identity::aliases(id).iter().skip(1) {
+                let _ = std::fs::remove_file(apps_dir.join(format!("{alias}.desktop")));
+                let _ = std::fs::remove_file(icons_dir.join(format!("{alias}.svg")));
+                let _ = std::fs::remove_file(bin_dir.join(alias));
+            }
+        }
         let _ = std::fs::remove_file(&desktop_path);
         let _ = std::fs::remove_file(&icon_path);
         let _ = std::fs::remove_file(&bin_path);
@@ -371,10 +380,10 @@ mod tests {
                 .expect("install");
         assert!(msg.contains("Installed"));
         assert!(tmp
-            .join("applications/com.devded.rabbiz-weather.desktop")
+            .join("applications/com.devded.rabbiz.apps.weather.desktop")
             .is_file());
         assert!(tmp
-            .join("icons/hicolor/scalable/apps/com.devded.rabbiz-weather.svg")
+            .join("icons/hicolor/scalable/apps/com.devded.rabbiz.apps.weather.svg")
             .is_file());
 
         let rm =
@@ -382,7 +391,7 @@ mod tests {
                 .expect("remove");
         assert!(rm.contains("Removed"));
         assert!(!tmp
-            .join("applications/com.devded.rabbiz-weather.desktop")
+            .join("applications/com.devded.rabbiz.apps.weather.desktop")
             .exists());
 
         let _ = std::fs::remove_dir_all(&tmp);

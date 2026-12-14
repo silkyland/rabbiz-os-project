@@ -88,7 +88,9 @@ pub fn resolve_default_for_mime(
         let stem = desktop_file_id
             .strip_suffix(".desktop")
             .unwrap_or(desktop_file_id);
-        entries.iter().any(|e| e.id == stem)
+        entries
+            .iter()
+            .any(|e| de_config::identity::canonical(&e.id) == de_config::identity::canonical(stem))
     };
     if let Some(chosen) = mime_apps.default_app(mime, Some(&valid)) {
         return Some(
@@ -107,7 +109,11 @@ pub fn resolve_default_for_mime(
         .associated_apps(mime, catalog_iter)
         .into_iter()
         .map(|id| id.strip_suffix(".desktop").unwrap_or(&id).to_string())
-        .find(|stem| entries.iter().any(|e| e.id == *stem))
+        .find(|stem| {
+            entries.iter().any(|e| {
+                de_config::identity::canonical(&e.id) == de_config::identity::canonical(stem)
+            })
+        })
 }
 
 /// Resolve and launch the default application for `mime` with optional `target`.
@@ -188,11 +194,15 @@ fn spawn(
 /// Returns `None` if no matching `.desktop` file exists (never falls back to
 /// executing an arbitrary uncatalogued command string).
 fn desktop_exec(desktop_id: &str) -> Option<String> {
+    let id = de_config::identity::canonical(desktop_id);
+    let aliases = de_config::identity::aliases(id);
     for dir in crate::catalog::applications_dirs() {
-        let f = dir.join(format!("{desktop_id}.desktop"));
-        if let Ok(text) = std::fs::read_to_string(&f) {
-            if let Some(exec) = parse_desktop_exec(&text) {
-                return Some(exec);
+        for candidate in std::iter::once(id).chain(aliases.iter().skip(1).copied()) {
+            let f = dir.join(format!("{candidate}.desktop"));
+            if let Ok(text) = std::fs::read_to_string(&f) {
+                if let Some(exec) = parse_desktop_exec(&text) {
+                    return Some(exec);
+                }
             }
         }
     }

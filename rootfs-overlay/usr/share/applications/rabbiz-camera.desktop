@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Camera
+Exec=rabbiz-camera
+Icon=com.devded.rabbiz.apps.camera
+StartupWMClass=com.devded.rabbiz.apps.camera
+Categories=Graphics;Photography;
+Terminal=false
+StartupNotify=true
+NoDisplay=true

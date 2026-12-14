@@ -635,16 +635,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "de-config"
-version = "0.1.0"
-dependencies = [
- "de-api",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
 name = "de-design"
 version = "0.1.0"
 dependencies = [
@@ -2134,10 +2124,10 @@ dependencies = [
  "accesskit",
  "accesskit_unix",
  "de-api",
- "de-config",
  "de-design",
  "de-paint",
  "libc",
+ "rabbiz-config",
  "serde_json",
  "smithay-client-toolkit",
  "softbuffer",
@@ -2176,6 +2166,16 @@ dependencies = [
  "rabbiz-app-kit",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rabbiz-config"
+version = "0.1.0"
+dependencies = [
+ "de-api",
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -2268,10 +2268,10 @@ name = "rabbiz-search"
 version = "0.1.0"
 dependencies = [
  "de-api",
- "de-config",
  "de-design",
  "de-paint",
  "rabbiz-app-kit",
+ "rabbiz-config",
  "serde_json",
  "wayland-protocols",
 ]
@@ -2281,10 +2281,10 @@ name = "rabbiz-settings"
 version = "0.1.0"
 dependencies = [
  "de-api",
- "de-config",
  "de-design",
  "de-paint",
  "rabbiz-app-kit",
+ "rabbiz-config",
  "serde_json",
  "wayland-protocols",
 ]

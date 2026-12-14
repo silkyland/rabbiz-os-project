@@ -1146,7 +1146,7 @@ impl SettingsApp {
 
 impl AppState for SettingsApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-settings"
+        rabbiz_app_kit::identity::SETTINGS
     }
     fn title(&self) -> &'static str {
         "Settings"
@@ -2272,7 +2272,10 @@ mod accessibility_tests {
     #[test]
     fn accessibility_reverse_initial_focus_is_scrolled_into_view() {
         let mut h = TestHarness::new(SettingsApp::new());
+        // Force overflow even when the default display fits every section.
+        h.set_size(de_api::Size::new(720, 640));
         let _ = h.render();
+        assert!(h.state().content_h > h.state().viewport_h());
         h.key(0xfe20, None);
         assert!(h.state().scroll > 0);
         let snapshot = h.accessibility_snapshot().expect("reverse focus snapshot");

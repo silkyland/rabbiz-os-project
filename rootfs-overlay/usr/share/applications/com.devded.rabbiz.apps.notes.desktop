@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Notes
+GenericName=Notes
+Comment=In-house A21s Notes
+Exec=rabbiz-notes
+Icon=com.devded.rabbiz.apps.notes
+StartupWMClass=com.devded.rabbiz.apps.notes
+Categories=Utility;
+Terminal=false
+StartupNotify=true

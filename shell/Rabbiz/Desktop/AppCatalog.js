@@ -3,23 +3,41 @@
 // One launcher entry per base-app role. Alternatives stay installed and remain
 // available as a fallback when a preferred desktop entry is absent or hidden.
 // Legacy `a21s-*` ids stay listed so not-yet-redeployed devices (old .desktop
-// files) keep resolving to the same app role; the `rabbiz-*` entry wins when
+// files) keep resolving to the same app role; the namespaced entry wins when
 // both are installed.
 var preferredGroups = [
+    ["com.devded.rabbiz.apps.weather", "com.devded.rabbiz-weather"],
+    ["com.devded.rabbiz.apps.camera", "rabbiz-camera", "a21s-camera"],
+    ["com.devded.rabbiz.apps.pdf", "rabbiz-pdf", "a21s-pdf"],
+    ["com.devded.rabbiz.apps.search", "rabbiz-search", "a21s-search"],
+    ["com.devded.rabbiz.apps.store", "rabbiz-store", "a21s-store"],
     ["google-chrome", "com.google.Chrome", "chromium", "org.kde.angelfish", "rabbiz-browser", "a21s-browser"],
-    ["rabbiz-dialer", "a21s-dialer", "org.gnome.Calls"],
-    ["rabbiz-sms", "a21s-sms", "sm.puri.Chatty"],
-    ["rabbiz-settings", "a21s-settings", "org.kde.mobile.plasmasettings"],
-    ["org.kde.index", "org.kde.dolphin", "rabbiz-files", "a21s-files"],
+    ["com.devded.rabbiz.apps.dialer", "rabbiz-dialer", "a21s-dialer", "org.gnome.Calls"],
+    ["com.devded.rabbiz.apps.sms", "rabbiz-sms", "a21s-sms", "sm.puri.Chatty"],
+    ["com.devded.rabbiz.apps.settings", "rabbiz-settings", "a21s-settings", "org.kde.mobile.plasmasettings"],
+    ["org.kde.index", "org.kde.dolphin", "com.devded.rabbiz.apps.files", "rabbiz-files", "a21s-files"],
     ["org.kde.merkuro.calendar", "org.kde.merkuro", "org.kde.calindori", "rabbiz-calendar", "a21s-calendar"],
-    ["rabbiz-calculator", "a21s-calculator", "org.kde.kalk"],
-    ["rabbiz-clock", "a21s-clock", "org.kde.kclock"],
-    ["rabbiz-notes", "a21s-notes", "org.kde.marknote", "org.kde.buho"],
-    ["rabbiz-photos", "a21s-photos", "rabbiz-gallery", "a21s-gallery", "org.kde.pix", "org.kde.koko"],
-    ["rabbiz-music", "a21s-music", "org.kde.elisa", "org.kde.vvave"],
-    ["rabbiz-terminal", "a21s-terminal", "org.kde.qmlkonsole", "org.kde.konsole", "org.kde.station", "xterm", "uxterm"],
-    ["org.gnome.Contacts", "org.kde.merkuro.contact", "org.kde.merkuro.contacts", "rabbiz-contacts", "a21s-contacts"]
+    ["com.devded.rabbiz.apps.calculator", "rabbiz-calculator", "a21s-calculator", "org.kde.kalk"],
+    ["com.devded.rabbiz.apps.clock", "rabbiz-clock", "a21s-clock", "org.kde.kclock"],
+    ["com.devded.rabbiz.apps.notes", "rabbiz-notes", "a21s-notes", "org.kde.marknote", "org.kde.buho"],
+    ["com.devded.rabbiz.apps.photos", "rabbiz-photos", "a21s-photos", "rabbiz-gallery", "a21s-gallery", "org.kde.pix", "org.kde.koko"],
+    ["com.devded.rabbiz.apps.music", "rabbiz-music", "a21s-music", "org.kde.elisa", "org.kde.vvave"],
+    ["com.devded.rabbiz.apps.terminal", "rabbiz-terminal", "a21s-terminal", "org.kde.qmlkonsole", "org.kde.konsole", "org.kde.station", "xterm", "uxterm"],
+    ["org.gnome.Contacts", "org.kde.merkuro.contact", "org.kde.merkuro.contacts", "com.devded.rabbiz.apps.contacts", "rabbiz-contacts", "a21s-contacts"]
 ]
+
+// Only aliases in the shipped groups migrate. Role alternatives such as KDE
+// Files must never acquire a Rabbiz identity.
+function canonicalId(id) {
+    if (!/^(a21s-|rabbiz-|com\.devded\.rabbiz-)/.test(id)) return id
+    for (var i = 0; i < preferredGroups.length; ++i) {
+        var group = preferredGroups[i]
+        if (group.indexOf(id) < 0) continue
+        for (var j = 0; j < group.length; ++j)
+            if (group[j].indexOf("com.devded.rabbiz.apps.") === 0) return group[j]
+    }
+    return id
+}
 
 function visibleEntries(entries) {
     var available = Object.create(null)

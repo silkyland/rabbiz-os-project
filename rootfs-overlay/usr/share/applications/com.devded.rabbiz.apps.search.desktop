@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Search
+Comment=Search apps and the web
+Exec=rabbiz-search
+Icon=com.devded.rabbiz.apps.search
+StartupWMClass=com.devded.rabbiz.apps.search
+Categories=Utility;
+StartupNotify=false

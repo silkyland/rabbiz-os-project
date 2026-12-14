@@ -99,31 +99,50 @@ pub mod storage {
         std::env::temp_dir().join("rabbiz-xdg")
     }
 
+    // Reuse an existing installation without moving or merging user files.
+    fn app_dir(base: PathBuf, id: &str) -> PathBuf {
+        let root = base.join("rabbiz/apps");
+        let canonical = de_config::identity::canonical(id);
+        for alias in de_config::identity::aliases(canonical) {
+            let path = root.join(alias);
+            if path.is_dir() {
+                return path;
+            }
+        }
+        root.join(sanitize_segment(canonical))
+    }
+
+    #[test]
+    fn storage_prefers_canonical_and_reuses_existing_legacy_paths() {
+        let base = std::env::temp_dir().join(format!("rbz-storage-{}", std::process::id()));
+        let root = base.join("rabbiz/apps");
+        let old = root.join("rabbiz-camera");
+        let new = root.join(de_config::identity::CAMERA);
+        std::fs::create_dir_all(&old).unwrap();
+        assert_eq!(app_dir(base.clone(), de_config::identity::CAMERA), old);
+        std::fs::create_dir_all(&new).unwrap();
+        assert_eq!(app_dir(base.clone(), "a21s-camera"), new);
+        assert!(old.is_dir());
+        assert_eq!(app_dir(base.clone(), "org.example.foo"), root.join("org.example.foo"));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     /// Resolve `$XDG_DATA_HOME/rabbiz/apps/<app_id>` (defaulting to `~/.local/share/rabbiz/apps/<app_id>`).
     #[must_use]
     pub fn data_dir(app_id: &str) -> PathBuf {
-        base_dir("XDG_DATA_HOME", ".local/share")
-            .join("rabbiz")
-            .join("apps")
-            .join(sanitize_segment(app_id))
+        app_dir(base_dir("XDG_DATA_HOME", ".local/share"), app_id)
     }
 
     /// Resolve `$XDG_CONFIG_HOME/rabbiz/apps/<app_id>` (defaulting to `~/.config/rabbiz/apps/<app_id>`).
     #[must_use]
     pub fn config_dir(app_id: &str) -> PathBuf {
-        base_dir("XDG_CONFIG_HOME", ".config")
-            .join("rabbiz")
-            .join("apps")
-            .join(sanitize_segment(app_id))
+        app_dir(base_dir("XDG_CONFIG_HOME", ".config"), app_id)
     }
 
     /// Resolve `$XDG_CACHE_HOME/rabbiz/apps/<app_id>` (defaulting to `~/.cache/rabbiz/apps/<app_id>`).
     #[must_use]
     pub fn cache_dir(app_id: &str) -> PathBuf {
-        base_dir("XDG_CACHE_HOME", ".cache")
-            .join("rabbiz")
-            .join("apps")
-            .join(sanitize_segment(app_id))
+        app_dir(base_dir("XDG_CACHE_HOME", ".cache"), app_id)
     }
 
     fn json_file_path(dir: &Path, name: &str) -> PathBuf {
@@ -209,7 +228,7 @@ pub mod services {
             .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
         let log_path = runtime_dir.join("rabbiz-notifications.jsonl");
         let entry = serde_json::json!({
-            "app_id": app_id,
+            "app_id": de_config::identity::canonical(app_id),
             "title": title,
             "body": body,
         });
@@ -476,3 +495,6 @@ mod tests {
         assert!(meta.has_safe_local_art());
     }
 }
+
+/// Shared identity registry and migration aliases.
+pub use de_config::identity;

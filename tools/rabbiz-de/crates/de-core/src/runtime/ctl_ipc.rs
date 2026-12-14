@@ -807,7 +807,10 @@ impl De {
                 Err(e) => IpcResponse::err(id, e),
             },
             IpcCommand::SetAppOrientation { app_id, request } => {
-                self.rotation.app_requests.insert(app_id, request);
+                self.rotation.app_requests.insert(
+                    de_config::identity::canonical(&app_id).to_owned(),
+                    request,
+                );
                 self.reevaluate_orientation();
                 IpcResponse::ok(
                     id,
@@ -1037,14 +1040,7 @@ impl De {
             .map(|w| {
                 let app_id = w
                     .toplevel()
-                    .and_then(|t| {
-                        smithay::wayland::compositor::with_states(t.wl_surface(), |states| {
-                            states
-                                .data_map
-                                .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
-                                .and_then(|d| d.lock().ok()?.app_id.clone())
-                        })
-                    })
+                    .map(crate::snapshots::window_app_id)
                     .unwrap_or_default();
                 let focused = focused_surface
                     .as_ref()

@@ -60,7 +60,17 @@ impl Catalog {
             let Ok(read) = std::fs::read_dir(dir) else {
                 continue;
             };
-            for file in read.flatten() {
+            // A rolling upgrade can leave multiple desktop files for the same ID.
+            let mut files: Vec<_> = read.flatten().collect();
+            files.sort_by_cached_key(|f| {
+                let path = f.path();
+                let id = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default();
+                (de_config::identity::canonical(id) != id, f.file_name())
+            });
+            for file in files {
                 let path = file.path();
                 if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
                     continue;
@@ -71,7 +81,7 @@ impl Catalog {
                 if de.hidden() || de.no_display() {
                     continue;
                 }
-                let id = de.appid.clone();
+                let id = de_config::identity::canonical(&de.appid).to_owned();
                 if !seen.insert(id.clone()) {
                     continue;
                 }
@@ -98,6 +108,7 @@ impl Catalog {
     /// `rabbiz-*` spelling so persisted prefs keep resolving.
     #[must_use]
     pub fn find(&self, id: &str) -> Option<&AppEntry> {
+        let id = de_config::identity::canonical(id);
         self.entries
             .iter()
             .find(|e| e.id == id)
@@ -368,10 +379,15 @@ mod tests {
         let c = Catalog::scan_dirs(&dirs, &["th".to_string(), "en".to_string()]);
         let p = Prefs::default();
         // Thai name picked up when th locale leads.
-        assert_eq!(c.find("rabbiz-calculator").unwrap().name, "เครื่องคิดเลข");
+        assert_eq!(
+            c.find("com.devded.rabbiz.apps.calculator").unwrap().name,
+            "เครื่องคิดเลข"
+        );
         // Thai keyword search hits.
         let hits = c.search(&p, "คำนวณ");
-        assert!(hits.iter().any(|h| h.entry.id == "rabbiz-calculator"));
+        assert!(hits
+            .iter()
+            .any(|h| h.entry.id == "com.devded.rabbiz.apps.calculator"));
         // Prefix outranks substring/keyword.
         let hits = c.search(&p, "fi");
         assert_eq!(hits[0].entry.id, "org.kde.dolphin");
@@ -382,19 +398,22 @@ mod tests {
         let (_fixture, dirs) = fixture();
         let c = Catalog::scan_dirs(&dirs, &["en".to_string()]);
         let mut p = Prefs::default();
-        p.home_order = vec!["rabbiz-calculator".into(), "org.kde.dolphin".into()];
-        p.pin_dock("rabbiz-calculator");
+        p.home_order = vec![
+            "com.devded.rabbiz.apps.calculator".into(),
+            "org.kde.dolphin".into(),
+        ];
+        p.pin_dock("com.devded.rabbiz.apps.calculator");
         let grid: Vec<_> = c.home_order(&p).iter().map(|e| e.id.as_str()).collect();
-        assert!(!grid.contains(&"rabbiz-calculator"));
+        assert!(!grid.contains(&"com.devded.rabbiz.apps.calculator"));
         assert!(grid.contains(&"org.kde.dolphin"));
         assert_eq!(grid.len(), 1);
-        p.unpin_dock("rabbiz-calculator");
+        p.unpin_dock("com.devded.rabbiz.apps.calculator");
         assert_eq!(
             c.home_order(&p)
                 .iter()
                 .map(|e| e.id.as_str())
                 .collect::<Vec<_>>(),
-            ["rabbiz-calculator", "org.kde.dolphin"]
+            ["com.devded.rabbiz.apps.calculator", "org.kde.dolphin"]
         );
     }
 
@@ -402,10 +421,12 @@ mod tests {
     fn legacy_partial_home_order_expands_before_persisted_migration() {
         let (_fixture, dirs) = fixture();
         let c = Catalog::scan_dirs(&dirs, &["en".to_string()]);
-        let prefs = Prefs::from_json(r#"{"homeOrder":["rabbiz-calculator"],"dock":[]}"#).unwrap();
+        let prefs =
+            Prefs::from_json(r#"{"homeOrder":["com.devded.rabbiz.apps.calculator"],"dock":[]}"#)
+                .unwrap();
         let grid: Vec<_> = c.home_order(&prefs).iter().map(|e| e.id.as_str()).collect();
         assert_eq!(grid.len(), 3);
-        assert_eq!(grid[0], "rabbiz-calculator");
+        assert_eq!(grid[0], "com.devded.rabbiz.apps.calculator");
         assert!(grid.contains(&"org.kde.dolphin"));
         assert!(grid.contains(&"dupe"));
     }
@@ -416,15 +437,31 @@ mod tests {
         let c = Catalog::scan_dirs(&dirs, &["en".to_string()]);
         let mut p = Prefs::default();
         p.set_hidden("dupe", true);
-        p.pin_dock("rabbiz-calculator");
+        p.pin_dock("com.devded.rabbiz.apps.calculator");
         p.pin_dock("dupe"); // hidden pin is skipped by dock()
         p.pin_dock("nonexistent");
         let visible: Vec<_> = c.visible(&p).map(|e| e.id.as_str()).collect();
         assert!(!visible.contains(&"dupe"));
         let dock: Vec<_> = c.dock(&p).iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(dock, vec!["rabbiz-calculator"]);
+        assert_eq!(dock, vec!["com.devded.rabbiz.apps.calculator"]);
         // Search skips hidden too.
         assert!(c.search(&p, "first").is_empty());
+    }
+
+    #[test]
+    fn canonical_desktop_wins_over_legacy_files() {
+        let (_fixture, dirs) = fixture();
+        let id = de_config::identity::CALCULATOR;
+        write_desktop(
+            &dirs[0],
+            id,
+            "[Desktop Entry]\nName=New Calculator\nExec=rabbiz-calculator\n",
+        );
+        let c = Catalog::scan_dirs(&dirs, &[]);
+        assert_eq!(c.all().iter().filter(|e| e.id == id).count(), 1);
+        for alias in de_config::identity::aliases(id) {
+            assert_eq!(c.find(alias).unwrap().name, "New Calculator");
+        }
     }
 
     #[test]
@@ -436,7 +473,9 @@ mod tests {
         p.set_hidden("a21s-calculator", true);
         p.pin_dock("a21s-calculator");
         assert!(c.find("a21s-calculator").is_some());
-        assert!(!c.visible(&p).any(|e| e.id == "rabbiz-calculator"));
+        assert!(!c
+            .visible(&p)
+            .any(|e| e.id == "com.devded.rabbiz.apps.calculator"));
         // Dock lookup resolves the legacy id, but is_hidden drops it again.
         assert_eq!(c.dock(&p), Vec::<&AppEntry>::new());
     }

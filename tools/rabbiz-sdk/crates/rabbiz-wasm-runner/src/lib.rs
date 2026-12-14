@@ -177,7 +177,7 @@ impl<'a> HostContext<'a> {
             canvas: None,
             theme: tokens::LIGHT,
             permissions,
-            app_id: "rabbiz-wasm-app".to_string(),
+            app_id: rabbiz_sdk::identity::WASM_APP.to_string(),
             last_intent: None,
             last_notification: None,
         }
@@ -1035,7 +1035,7 @@ impl WasmApp {
     ) -> Result<Self, String> {
         let module = WasmModule::from_bytes(wasm_bytes)?;
         Ok(Self {
-            app_id,
+            app_id: rabbiz_sdk::identity::canonical(app_id),
             title,
             module,
             permissions,

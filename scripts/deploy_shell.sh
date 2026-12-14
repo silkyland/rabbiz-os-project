@@ -182,8 +182,8 @@ ssh "${TARGET}" "
   chmod 644 /etc/udev/rules.d/90-a21s-backlight.rules /etc/udev/rules.d/99-a21s-modem-fp.rules /etc/udev/rules.d/99-hide-system-partitions.rules /etc/systemd/logind.conf.d/10-a21s-powerkey.conf /etc/modules-load.d/a21s-hardware.conf
   chown root:root /usr/local/bin/a21s-* /usr/local/bin/rabbiz-* /usr/local/bin/a21s_holdmenu.py /usr/local/bin/volume-keys.py 2>/dev/null || true
   chmod 755 /usr/local/bin/a21s-* /usr/local/bin/rabbiz-* /usr/local/bin/a21s_holdmenu.py /usr/local/bin/volume-keys.py 2>/dev/null || true
-  chown root:root /usr/share/applications/rabbiz-*.desktop 2>/dev/null || true
-  chmod 644 /usr/share/applications/rabbiz-*.desktop 2>/dev/null || true
+  chown root:root /usr/share/applications/rabbiz-*.desktop /usr/share/applications/com.devded.rabbiz.apps.*.desktop 2>/dev/null || true
+  chmod 644 /usr/share/applications/rabbiz-*.desktop /usr/share/applications/com.devded.rabbiz.apps.*.desktop 2>/dev/null || true
   # tar preserves the macOS uids baked into the archive (501/20), which
   # leaves /, /home and /home/rabbiz owned by a non-existent uid and breaks
   # runuser/su + systemd path-transition checks. Restore real owners.

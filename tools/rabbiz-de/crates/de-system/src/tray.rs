@@ -144,7 +144,7 @@ impl StatusNotifierWatcher {
         let store = Arc::new(Mutex::new(TrayStore::default()));
         {
             let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
-            g.register_host("org.rabbiz.Taskbar");
+            g.register_host(de_config::identity::TASKBAR);
         }
         let thread_store = store.clone();
         std::thread::Builder::new()
@@ -197,7 +197,7 @@ mod tests {
     fn tray_store_registers_dedupes_and_unregisters() {
         let mut s = TrayStore::default();
         assert!(!s.host_registered());
-        assert!(s.register_host("org.rabbiz.Taskbar"));
+        assert!(s.register_host(de_config::identity::TASKBAR));
         assert!(s.host_registered());
 
         assert!(!s.register_item("   "));

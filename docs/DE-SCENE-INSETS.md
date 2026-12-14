@@ -23,7 +23,7 @@ This blocks modern mobile shell capabilities:
 ### Goals
 1. Define a single, explicit **Z-ordered `DisplayArea` enum** shared by both rendering (`frame.rs`) and input routing (`input.rs`).
 2. Define a **`WindowInsets` / `SafeArea` value type** (`top`, `bottom`, `left`, `right`, `ime`, `cutout`) that computes the usable app/shell frame for any output size and orientation.
-3. Stay **100% additive on `de-api`**: do not rename or break any existing v1 fields in [geom.rs](../tools/rabbiz-de/crates/de-api/src/geom.rs) or [scene.rs](../tools/rabbiz-de/crates/de-api/src/scene.rs).
+3. Stay **100% additive on `de-api`**: do not rename or break any existing v1 fields in [geom.rs](../tools/rabbiz-core/crates/de-api/src/geom.rs) or [scene.rs](../tools/rabbiz-core/crates/de-api/src/scene.rs).
 4. Keep `de-api` dependency-free (`std` + `serde` only) and host-testable on macOS/Linux.
 
 ### Non-Goals (deferred to Tier 2/3)

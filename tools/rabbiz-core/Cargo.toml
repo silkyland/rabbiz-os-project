@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.metadata.rabbiz]
+id = "com.devded.rabbiz.core"
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.88"
+
+[workspace.dependencies]
+de-api = { path = "crates/de-api" }
+de-design = { path = "crates/de-design" }
+de-paint = { path = "crates/de-paint" }
+tiny-skia = "0.12"
+cosmic-text = "0.12"
+resvg = "0.50"
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+# Raster/geometry code casts f32/i32/usize per-pixel by design — checked casts
+# would drown the paint hot paths without adding safety.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# x/y/w/h/cx/cy are idiomatic in draw code.
+many_single_char_names = "allow"

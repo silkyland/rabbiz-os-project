@@ -287,8 +287,8 @@ impl De {
                         self.open_drawer_animated(None, 0.0);
                     }
                     Some(de_ui::home::HomeHit::Search) => {
-                        if self.catalog.find("rabbiz-search").is_some() {
-                            self.try_launch("rabbiz-search", None);
+                        if self.catalog.find(de_config::identity::SEARCH).is_some() {
+                            self.try_launch(de_config::identity::SEARCH, None);
                         } else if std::process::Command::new("setsid")
                             .arg("rabbiz-search")
                             .stdin(std::process::Stdio::null())
@@ -483,6 +483,7 @@ impl De {
     /// Spawn an app through the launch contract; failures go to the error
     /// screen, the pending launch resolves on `new_toplevel`.
     pub fn try_launch(&mut self, desktop_id: &str, source: Option<de_api::Rect>) {
+        let desktop_id = de_config::identity::canonical(desktop_id);
         if !self.app_prefs.prefs().first_run_complete {
             self.show_shell(de_ui::nav::Screen::FirstRun);
             return;

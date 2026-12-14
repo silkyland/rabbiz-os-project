@@ -62,42 +62,6 @@ pub(super) fn viewer_chrome(w: i32, h: i32, rise: i32) -> ViewerChrome {
     }
 }
 
-/// `color` at fraction `a` of its alpha — used to fade chrome as one piece.
-fn fade(c: [u8; 4], a: f32) -> [u8; 4] {
-    [c[0], c[1], c[2], (c[3] as f32 * a.clamp(0.0, 1.0)) as u8]
-}
-
-/// `tokens::DARK` with every color's alpha scaled by `a`. Overlay chrome on
-/// a photo always comes from the dark variant: light text/icons stay
-/// legible over bright shots and the whole overlay fades out together.
-fn dark_faded(a: f32) -> Theme {
-    let t = tokens::DARK;
-    Theme {
-        bg: fade(t.bg, a),
-        canvas: fade(t.canvas, a),
-        surface1: fade(t.surface1, a),
-        surface2: fade(t.surface2, a),
-        surface3: fade(t.surface3, a),
-        text: fade(t.text, a),
-        text2: fade(t.text2, a),
-        text3: fade(t.text3, a),
-        text_on_accent: fade(t.text_on_accent, a),
-        accent: fade(t.accent, a),
-        accent_hi: fade(t.accent_hi, a),
-        accent_dim: fade(t.accent_dim, a),
-        success: fade(t.success, a),
-        warning: fade(t.warning, a),
-        danger: fade(t.danger, a),
-        line: fade(t.line, a),
-        scrim: fade(t.scrim, a),
-        glass: fade(t.glass, a),
-        glass_hi: fade(t.glass_hi, a),
-        shadow: fade(t.shadow, a),
-        icon_tile: fade(t.icon_tile, a),
-        icon_glyph: fade(t.icon_glyph, a),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Grid
 // ---------------------------------------------------------------------------
@@ -367,14 +331,14 @@ impl PhotosApp {
         let a = self.chrome_alpha() * e;
         if a > 0.001 {
             let vc = viewer_chrome(self.cur_w, self.cur_h, rise as i32);
-            let vt = dark_faded(a);
+            let vt = tokens::DARK.with_opacity(a);
 
             // Scrim bands protect the text/icons on bright photos.
-            canvas.fill_rect(vc.top_band, fade(tokens::DARK.scrim, a));
-            canvas.fill_rect(vc.bottom_band, fade(tokens::DARK.scrim, a));
+            canvas.fill_rect(vc.top_band, vt.scrim);
+            canvas.fill_rect(vc.bottom_band, vt.scrim);
 
             // Back: icon button on a scrim circle.
-            canvas.fill_rounded_rect(vc.back, 24.0, fade(tokens::DARK.scrim, a));
+            canvas.fill_rounded_rect(vc.back, 24.0, vt.scrim);
             widgets::icon_btn(
                 canvas,
                 &vt,
@@ -434,7 +398,7 @@ impl PhotosApp {
             }
 
             // Actions: info (selected = dims shown) + delete, on scrim circles.
-            canvas.fill_rounded_rect(vc.info, 24.0, fade(tokens::DARK.scrim, a));
+            canvas.fill_rounded_rect(vc.info, 24.0, vt.scrim);
             widgets::icon_btn(
                 canvas,
                 &vt,
@@ -444,7 +408,7 @@ impl PhotosApp {
                 self.show_info,
                 self.info_pressed,
             );
-            canvas.fill_rounded_rect(vc.delete, 24.0, fade(tokens::DARK.scrim, a));
+            canvas.fill_rounded_rect(vc.delete, 24.0, vt.scrim);
             widgets::icon_btn(
                 canvas,
                 &vt,

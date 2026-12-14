@@ -939,7 +939,7 @@ fn prompt_leader(cwd: &Path, st: &text::LabelStyle, max_w: i32) -> (String, i32)
 
 impl AppState for TerminalApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-terminal"
+        rabbiz_app_kit::identity::TERMINAL
     }
     fn title(&self) -> &'static str {
         "Terminal"

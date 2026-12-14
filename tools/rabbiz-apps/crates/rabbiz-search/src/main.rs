@@ -518,7 +518,7 @@ impl SearchApp {
 
 impl AppState for SearchApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-search"
+        rabbiz_app_kit::identity::SEARCH
     }
 
     fn title(&self) -> &'static str {

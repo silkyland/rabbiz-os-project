@@ -35,7 +35,11 @@ pub fn window_app_id(toplevel: &ToplevelSurface) -> String {
         states
             .data_map
             .get::<XdgToplevelSurfaceData>()
-            .and_then(|d| d.lock().ok().and_then(|r| r.app_id.clone()))
+            .and_then(|data| {
+                let role = data.lock().ok()?;
+                let id = role.app_id.as_deref()?;
+                Some(de_config::identity::canonical(id).to_owned())
+            })
             .unwrap_or_default()
     })
 }

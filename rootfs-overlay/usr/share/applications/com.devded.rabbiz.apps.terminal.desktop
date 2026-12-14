@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+GenericName=Terminal
+Comment=In-house A21s Terminal
+Exec=rabbiz-terminal
+Icon=com.devded.rabbiz.apps.terminal
+StartupWMClass=com.devded.rabbiz.apps.terminal
+Categories=Utility;
+Terminal=false
+StartupNotify=true

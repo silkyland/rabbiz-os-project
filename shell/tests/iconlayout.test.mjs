@@ -159,3 +159,14 @@ assert.equal(L.indexOfApp(aliasTarget, "dock", "rabbiz-gallery"), 0);
 assert.equal(L.containsId(["a", "b"], "rabbiz-clock"), false);
 
 console.log("iconlayout: ok");
+
+const cameraId = "com.devded.rabbiz.apps.camera";
+const oldLayout = L.createState(["rabbiz-camera", "org.example.app", cameraId], ["a21s-clock"], {
+    "rabbiz-camera": { label: "Lens", icon: "camera" }, "a21s-clock": { label: "Time" }
+});
+const resolveAlias = id => id === "rabbiz-camera" ? cameraId : id;
+const migratedLayout = L.migrateIdentity(oldLayout, resolveAlias);
+assert.deepEqual(migratedLayout.desktop, [cameraId, "org.example.app"]);
+assert.deepEqual(migratedLayout.overrides[cameraId], { label: "Lens", icon: "camera" });
+assert.deepEqual(migratedLayout.overrides["a21s-clock"], { label: "Time" });
+assert.deepEqual(L.migrateIdentity(migratedLayout, resolveAlias), migratedLayout);

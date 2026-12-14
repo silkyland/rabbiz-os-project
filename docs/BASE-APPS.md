@@ -1,5 +1,7 @@
 # Base apps (in-house) — spec, tone, and file ownership
 
+See [Rabbiz identity and migration](IDENTITY.md) for the shared namespace and launcher rules.
+
 > Started 2026-11-16 as six in-house QML apps. **Cut over 2026-11-20 (owner
 > decision):** the whole app family — including Settings, Dialer and SMS — is
 > now **pure-Rust Wayland apps** in `tools/rabbiz-apps/crates/` (one
@@ -59,7 +61,8 @@ actions, and deterministic focus order that mirrors their visual hierarchy.
 tools/rabbiz-apps/Cargo.toml                 workspace — LEAD owns members/lints
 tools/rabbiz-apps/crates/rabbiz-app-kit/     shared runtime + widgets — LEAD owns, agents must not edit
 tools/rabbiz-apps/crates/rabbiz-<app>/       one app crate — exactly one agent owns the whole crate
-rootfs-overlay/usr/share/applications/rabbiz-<app>.desktop   entries — LEAD
+rootfs-overlay/usr/share/applications/com.devded.rabbiz.apps.<app>.desktop   entries — LEAD
+rootfs-overlay/usr/share/applications/rabbiz-<app>.desktop   compatibility aliases
 scripts/de_apps_deploy.sh (binaries -> /usr/local/bin/)      LEAD
 shell/Rabbiz/Desktop/IconLayout.js (home/dock seed lists)    LEAD
 ```

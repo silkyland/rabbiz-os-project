@@ -60,10 +60,16 @@ Donations are optional and do not buy priority on issues or pull requests.
 
 ## System Highlights
 
+### Rabbiz Core (`tools/rabbiz-core/`)
+
+[Core, DE and Apps](docs/RABBIZ-LAYERS.md) are separate Rust workspaces. Core supplies the shared contracts, rendering and preferences used by both clients and the desktop.
+
+- **Frozen Core Contract (`de-api` v1.1):** Geometries (`Point`, `Rect`, `Size`, `Insets`), premultiplied RGBA8 `Pixels`, `DisplayArea` z-order bands, and input types.
+- **Plum / Copper / Warm Cream Design System (`de-design`):** Shared tokens (`tokens::LIGHT`, `tokens::DARK`), spring physics (`Spring`, `PullModel`, `GestureTracker`), and typography scales.
+- **Configuration and rendering** — `rabbiz-config` owns the IPC wire format and preferences. `de-paint` owns shared text, images and drawing.
+
 ### 1. Native Rust Desktop Environment (`tools/rabbiz-de/`)
 A touch-first Rust Wayland compositor and shell built on Smithay, `tiny-skia`, and `cosmic-text` with a strict one-way dependency graph (`python3 tools/rabbiz-de/scripts/check_seams.py`):
-- **Frozen Core Contract (`de-api` v1.1):** Geometries (`Point`, `Rect`, `Size`, `Insets`), premultiplied RGBA8 `Pixels`, `DisplayArea` z-order bands, and IPC contracts.
-- **Plum / Copper / Warm Cream Design System (`de-design`):** Shared tokens (`tokens::LIGHT`, `tokens::DARK`), spring physics (`Spring`, `PullModel`, `GestureTracker`), and typography scales.
 - **Full Mobile Shell (`de-ui` + `de-core`):** `~/Desktop` icon grid & 5-slot dock, spring-animated App Drawer, Search, Recents carousel with live surface thumbnails, One UI–style Quick Settings & Notification Shade, Keyguard (PIN/swipe lock screen), Heads-Up Notifications (HUN), and spring-animated launch/close morph transitions.
 - **Dual Backend (`--backend=drm|virtual`):** Runs directly on KMS/DRM + `libinput` + `libseat` on phone hardware, or headless/virtual over TCP (`--emu-listen`, `--ctl-listen`) inside the RabbizOS Emulator.
 

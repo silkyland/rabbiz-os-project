@@ -1,5 +1,7 @@
 # RabbizOS SDK v1 (`rabbiz-sdk`) Developer Guide
 
+See [Rabbiz identity and migration](IDENTITY.md) for the shared namespace and launcher rules.
+
 - **Status:** v1 (`0.1.0`) · **Lane:** `de`
 - **Architecture Plan:** [PLAN-SDK-EMULATOR.md](PLAN-SDK-EMULATOR.md)
 - **Companion Guide:** [EMULATOR.md](EMULATOR.md)

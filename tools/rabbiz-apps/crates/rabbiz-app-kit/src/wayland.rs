@@ -300,7 +300,7 @@ pub fn run_app<S: AppState + 'static>(state: S) {
     let surface = compositor.create_surface(&qh);
     let window = xdg_shell.create_window(surface, WindowDecorations::ServerDefault, &qh);
     window.set_title(state.title());
-    window.set_app_id(state.app_id());
+    window.set_app_id(crate::identity::canonical(state.app_id()));
     window.commit();
 
     let w = 720u32;

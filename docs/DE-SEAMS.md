@@ -1,7 +1,7 @@
 # DE-SEAMS — `de-api` signature freeze (v1)
 
 > Frozen for v1. Changes here need owner/integration-lane sign-off before M1
-> work lands. Source of truth: `tools/rabbiz-de/crates/de-api/`.
+> work lands. Source of truth: `tools/rabbiz-core/crates/de-api/`.
 
 ## Dependency rules
 
@@ -9,12 +9,13 @@
 not know about smithay, tiny-skia, cosmic-text, zbus or D-Bus. Every other
 crate may depend on `de-api`; `de-api` depends on no `de-*` crate.
 
-Crate dependency direction (no cycles, matches `tools/rabbiz-de/Cargo.toml`):
+Crate dependency direction (no cycles, see [workspace boundaries](RABBIZ-LAYERS.md)):
 
 ```
 de-api
  └── de-design (de-api)
- └── de-config (de-api)
+ └── rabbiz-config (de-api)
+ └── de-config (de-api, rabbiz-config)
  └── de-paint (de-api, de-design, tiny-skia, cosmic-text, resvg, png)
  └── de-ui (de-api, de-design, de-paint, de-config)
  └── de-system (de-api, de-config, zbus)                                    # Linux + stubs

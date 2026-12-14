@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Io
 import Rabbiz.Services
 import "IconLayout.js" as Layout
+import "AppCatalog.js" as Catalog
 
 // The ~/Desktop icon layout: which apps live on the desktop grid and in the dock, in
 // what order, and the user's per-icon label/icon overrides.
@@ -222,11 +223,16 @@ QtObject {
             reset()
             return
         }
+        var before = Layout.serialize(parsed)
+        parsed = Layout.migrateIdentity(parsed, function(id) {
+            var next = Catalog.canonicalId(id)
+            return next !== id && root.entryFor(next) ? next : id
+        })
         var desktop = migrateIds(parsed.desktop)
         var dock = migrateIds(parsed.dock)
         root.state = Layout.createState(desktop.ids, dock.ids, parsed.overrides)
         root.ready = true
-        if (desktop.changed || dock.changed)
+        if (desktop.changed || dock.changed || Layout.serialize(parsed) !== before)
             save()
         root.changed()
     }

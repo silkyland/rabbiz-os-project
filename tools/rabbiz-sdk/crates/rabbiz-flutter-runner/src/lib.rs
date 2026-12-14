@@ -130,16 +130,16 @@ fn read_bundle_identity(bundle_dir: &Path) -> (String, String) {
     if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
         if let Ok(parsed) = toml::from_str::<MinimalManifest>(&raw) {
             if let Some(app) = parsed.app {
-                let id = app.id.unwrap_or_else(|| "rabbiz-flutter-app".to_string());
+                let id = app.id.unwrap_or_else(|| rabbiz_sdk::identity::FLUTTER_APP.to_string());
                 let name = app.name.unwrap_or_else(|| "Flutter App".to_string());
-                return (id, name);
+                return (rabbiz_sdk::identity::canonical(&id).to_owned(), name);
             }
         }
     }
     let dir_name = bundle_dir
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("rabbiz-flutter-app");
+        .unwrap_or(rabbiz_sdk::identity::FLUTTER_APP);
     (dir_name.to_string(), format!("Flutter ({dir_name})"))
 }
 

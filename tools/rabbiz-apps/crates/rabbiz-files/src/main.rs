@@ -1031,7 +1031,7 @@ impl FilesApp {
 
 impl AppState for FilesApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-files"
+        rabbiz_app_kit::identity::FILES
     }
     fn title(&self) -> &'static str {
         "Files"

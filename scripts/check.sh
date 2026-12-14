@@ -2,6 +2,7 @@
 # One command for every host-side check. No CI exists in this repo yet; run before committing.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+python3 scripts/check_rabbiz_identity.py
 node scripts/check_shell_seams.mjs          # real tree
 node scripts/check_findings.mjs             # finding front matter (docs/FINDINGS.md)
 node scripts/check_links.mjs                # relative markdown links resolve
@@ -29,9 +30,9 @@ fi
 if command -v cargo >/dev/null 2>&1; then
   cargo test --quiet --manifest-path tools/rabbiz-osk/Cargo.toml --workspace --exclude osk-wayland
   if [[ -f tools/rabbiz-apps/Cargo.toml ]]; then
-    cargo test --quiet --manifest-path tools/rabbiz-apps/Cargo.toml --workspace
+    cargo test --locked --quiet --manifest-path tools/rabbiz-apps/Cargo.toml --workspace
   fi
   if [[ -f tools/rabbiz-sdk/Cargo.toml ]]; then
-    cargo test --quiet --manifest-path tools/rabbiz-sdk/Cargo.toml --workspace
+    cargo test --locked --quiet --manifest-path tools/rabbiz-sdk/Cargo.toml --workspace
   fi
 fi

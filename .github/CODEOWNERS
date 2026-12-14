@@ -3,4 +3,4 @@
 /devices/samsung/a21s/         @silkyland
 /devices/xiaomi/muyu/          @silkyland
 /socs/                         @silkyland
-/tools/rabbiz-de/crates/de-api/ @silkyland
+/tools/rabbiz-core/crates/de-api/ @silkyland

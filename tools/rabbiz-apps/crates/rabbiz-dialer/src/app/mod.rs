@@ -1007,7 +1007,7 @@ fn dialer_node(
 
 impl AppState for DialerApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-dialer"
+        rabbiz_app_kit::identity::DIALER
     }
     fn title(&self) -> &'static str {
         "Phone"

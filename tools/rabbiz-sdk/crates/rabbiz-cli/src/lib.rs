@@ -191,8 +191,16 @@ pub fn scaffold_project(
         .collect::<String>();
 
     let app_id = custom_id
+        .map(de_config::identity::canonical)
         .map(str::to_string)
-        .unwrap_or_else(|| format!("com.rabbiz.{}", stem.replace('-', "")));
+        .unwrap_or_else(|| {
+            let slug = stem.trim_matches('-').replace('-', "_");
+            let prefix = if slug.starts_with(|c: char| c.is_ascii_lowercase()) { "" } else { "app_" };
+            format!("{}.{prefix}{slug}", de_config::identity::APPS)
+        });
+    if !de_config::identity::valid_app_id(&app_id) {
+        return Err(format!("invalid application ID {app_id:?}"));
+    }
     let title = format!(
         "Rabbiz {}",
         stem.split('-')
@@ -844,6 +852,19 @@ pub fn cli_install(rbz_file: &Path, data_home: &Path) -> Result<PathBuf, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaffold_defaults_to_apps_and_rejects_reserved_branches() {
+        let dir = mcp_unique_temp_dir("identity").unwrap();
+        let project = dir.join("my-clock");
+        let m = scaffold_project(&project, TemplateKind::Rust, None).unwrap();
+        assert_eq!(m.app.id, "com.devded.rabbiz.apps.my_clock");
+        assert!(project.join(format!("{}.desktop", m.app.id)).is_file());
+        for bad in ["com.devded.rabbiz.core", "com.devded.rabbiz.de.foo", "../escape"] {
+            assert!(scaffold_project(&dir.join("invalid"), TemplateKind::Rust, Some(bad)).is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn scaffold_all_6_templates_pack_verify_and_install() {

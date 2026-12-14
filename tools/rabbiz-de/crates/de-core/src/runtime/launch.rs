@@ -41,7 +41,7 @@ impl LaunchTracker {
     /// screen instead of a stuck morph.
     pub fn begin(&mut self, desktop_id: &str) -> Result<i32, String> {
         let pid = de_apps::launch::launch(desktop_id)?;
-        self.record(desktop_id, pid);
+        self.record(de_config::identity::canonical(desktop_id), pid);
         Ok(pid)
     }
 

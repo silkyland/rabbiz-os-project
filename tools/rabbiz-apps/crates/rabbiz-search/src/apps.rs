@@ -33,10 +33,12 @@ pub fn discover_apps() -> Vec<AppItem> {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if stem == "rabbiz-search" || !seen.insert(stem.to_string()) {
+            let stem = de_config::identity::canonical(stem);
+            if stem == de_config::identity::SEARCH || seen.contains(stem) {
                 continue;
             }
             if let Some(item) = parse_desktop(stem, &path) {
+                seen.insert(stem.to_owned());
                 out.push(item);
             }
         }

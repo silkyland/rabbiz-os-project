@@ -860,7 +860,7 @@ impl NotesApp {
 
 impl AppState for NotesApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-notes"
+        rabbiz_app_kit::identity::NOTES
     }
     fn title(&self) -> &'static str {
         "Notes"

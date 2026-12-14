@@ -30,23 +30,23 @@ var SURFACE_DOCK = "dock";
 // rename still resolves to the same seed via seedFor/sameApp (AGENTS.md naming
 // rule: shared code is `rabbiz-*` since the rabbiz-de cut-over).
 var DESKTOP_SEED = [
-    { ids: ["org.kde.index", "org.kde.dolphin", "rabbiz-files", "a21s-files"], id: "rabbiz-files", name: "Files", icon: "folder" },
+    { ids: ["org.kde.index", "org.kde.dolphin", "com.devded.rabbiz.apps.files", "rabbiz-files", "a21s-files"], id: "rabbiz-files", name: "Files", icon: "folder" },
     { ids: ["org.kde.merkuro.calendar", "org.kde.merkuro", "org.kde.calindori", "rabbiz-calendar", "a21s-calendar"],
       id: "org.kde.calindori", name: "Calendar", icon: "calendar_month" },
-    { ids: ["rabbiz-clock", "a21s-clock", "org.kde.kclock"], id: "rabbiz-clock", name: "Clock", icon: "schedule" },
-    { ids: ["rabbiz-calculator", "a21s-calculator", "org.kde.kalk"], id: "rabbiz-calculator", name: "Calculator", icon: "calculate" },
+    { ids: ["com.devded.rabbiz.apps.clock", "rabbiz-clock", "a21s-clock", "org.kde.kclock"], id: "rabbiz-clock", name: "Clock", icon: "schedule" },
+    { ids: ["com.devded.rabbiz.apps.calculator", "rabbiz-calculator", "a21s-calculator", "org.kde.kalk"], id: "rabbiz-calculator", name: "Calculator", icon: "calculate" },
     { ids: ["org.kde.kweather"], id: "org.kde.kweather", name: "Weather", icon: "wb_sunny" },
-    { ids: ["rabbiz-notes", "a21s-notes", "org.kde.marknote"], id: "rabbiz-notes", name: "Notes", icon: "edit_note" },
-    { ids: ["rabbiz-photos", "a21s-photos", "rabbiz-gallery", "a21s-gallery", "org.kde.pix", "org.kde.koko"], id: "rabbiz-gallery", name: "Gallery", icon: "photo_library" },
-    { ids: ["rabbiz-terminal", "a21s-terminal", "org.kde.qmlkonsole"], id: "org.kde.qmlkonsole", name: "Terminal", icon: "terminal" }
+    { ids: ["com.devded.rabbiz.apps.notes", "rabbiz-notes", "a21s-notes", "org.kde.marknote"], id: "rabbiz-notes", name: "Notes", icon: "edit_note" },
+    { ids: ["com.devded.rabbiz.apps.photos", "rabbiz-photos", "a21s-photos", "rabbiz-gallery", "a21s-gallery", "org.kde.pix", "org.kde.koko"], id: "rabbiz-gallery", name: "Gallery", icon: "photo_library" },
+    { ids: ["com.devded.rabbiz.apps.terminal", "rabbiz-terminal", "a21s-terminal", "org.kde.qmlkonsole"], id: "org.kde.qmlkonsole", name: "Terminal", icon: "terminal" }
 ];
 
 // Dock favourites. The browser keeps whatever identity its package ships (Chrome stays
 // "Google Chrome" with Chrome's logo); the wrapper is only the fallback.
 var DOCK_SEED = [
-    { ids: ["rabbiz-dialer", "a21s-dialer"], id: "rabbiz-dialer", name: "Phone", icon: "call" },
-    { ids: ["rabbiz-sms", "a21s-sms"], id: "rabbiz-sms", name: "Messages", icon: "sms" },
-    { ids: ["rabbiz-settings", "a21s-settings"], id: "rabbiz-settings", name: "Settings", icon: "settings" },
+    { ids: ["com.devded.rabbiz.apps.dialer", "rabbiz-dialer", "a21s-dialer"], id: "rabbiz-dialer", name: "Phone", icon: "call" },
+    { ids: ["com.devded.rabbiz.apps.sms", "rabbiz-sms", "a21s-sms"], id: "rabbiz-sms", name: "Messages", icon: "sms" },
+    { ids: ["com.devded.rabbiz.apps.settings", "rabbiz-settings", "a21s-settings"], id: "rabbiz-settings", name: "Settings", icon: "settings" },
     { ids: ["google-chrome", "com.google.Chrome", "rabbiz-browser", "a21s-browser"], id: "rabbiz-browser", name: "Browser", icon: "language" }
 ];
 
@@ -114,6 +114,24 @@ function clone(state) {
         dock: copyList(s.dock, DOCK_MAX),
         overrides: copyOverrides(s.overrides)
     };
+}
+
+// Preserve custom labels and glyphs when the corresponding launcher is installed.
+// If both keys have overrides, the canonical override takes precedence.
+function migrateIdentity(state, resolve) {
+    var result = clone(state);
+    function migrate(id) {
+        var next = resolve(id);
+        if (next !== id && Object.prototype.hasOwnProperty.call(result.overrides, id)) {
+            if (!Object.prototype.hasOwnProperty.call(result.overrides, next))
+                result.overrides[next] = result.overrides[id];
+            delete result.overrides[id];
+        }
+        return next;
+    }
+    result.desktop = result.desktop.map(migrate);
+    result.dock = result.dock.map(migrate);
+    return clone(result);
 }
 
 function emptyState() {
@@ -376,7 +394,7 @@ if (typeof module !== "undefined") module.exports = {
     VERSION: VERSION, DOCK_MAX: DOCK_MAX, DESKTOP_MAX: DESKTOP_MAX,
     SURFACE_DESKTOP: SURFACE_DESKTOP, SURFACE_DOCK: SURFACE_DOCK,
     DESKTOP_SEED: DESKTOP_SEED, DOCK_SEED: DOCK_SEED,
-    emptyState: emptyState, normalize: normalize, createState: createState,
+    migrateIdentity: migrateIdentity, emptyState: emptyState, normalize: normalize, createState: createState,
     tryParse: tryParse, parse: parse, serialize: serialize,
     list: list, ids: ids, count: count, has: has, indexOf: indexOf,
     sameApp: sameApp, containsId: containsId, indexOfApp: indexOfApp, seedRole: seedRole,

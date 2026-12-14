@@ -13,7 +13,7 @@ On the Samsung Galaxy A21s (Exynos 850, 8× Cortex-A55, Mali-G52 MP1, 720×1600 
 
 1. Every shell surface (`status`, `shade`, `home`, `drawer`, `recents`, `lock`, `osd`) is currently rasterized on the CPU into a full-screen premultiplied RGBA `Pixels` buffer (`720 × 1600 × 4 = 4.6 MiB`) whenever any bit of its view model changes — even when only a clock minute ticks, a battery icon updates, or a single notification card slides.
 2. Each full-screen re-rasterization triggers a full `4.6 MiB` GL texture upload (`glTexImage2D`) over shared system RAM, burning CPU cycles, memory bandwidth, and battery on a single-core Mali-G52.
-3. `de-paint` already contains [`DamageTracker`](../tools/rabbiz-de/crates/de-paint/src/damage.rs) and [`Layer` / `LayerTree`](../tools/rabbiz-de/crates/de-paint/src/layer.rs) from M2-T4, but neither `de-ui` nor `de-core/src/runtime/textures.rs` currently exploits sub-rect rasterization or partial GPU uploads.
+3. `de-paint` already contains [`DamageTracker`](../tools/rabbiz-core/crates/de-paint/src/damage.rs) and [`Layer` / `LayerTree`](../tools/rabbiz-core/crates/de-paint/src/layer.rs) from M2-T4, but neither `de-ui` nor `de-core/src/runtime/textures.rs` currently exploits sub-rect rasterization or partial GPU uploads.
 
 **Goal:** Reduce idle/minor-update shell frame CPU cost by >80% and eliminate full-screen texture re-uploads during animations (shade drag, drawer scroll, recents peek, clock/battery ticks, OSD updates) while keeping `de-ui` pure, deterministic, and 100% host-testable (`de-sim`).
 

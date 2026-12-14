@@ -19,6 +19,9 @@ members = [
     "crates/rabbiz-camera",
 ]
 
+[workspace.metadata.rabbiz]
+id = "com.devded.rabbiz.apps"
+
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
@@ -32,10 +35,10 @@ unsafe_code = "warn"
 [workspace.dependencies]
 accesskit = "0.25.2"
 accesskit_unix = "0.24.1"
-de-api = { path = "../rabbiz-de/crates/de-api" }
-de-config = { path = "../rabbiz-de/crates/de-config" }
-de-design = { path = "../rabbiz-de/crates/de-design" }
-de-paint = { path = "../rabbiz-de/crates/de-paint" }
+de-api = { path = "../rabbiz-core/crates/de-api" }
+de-config = { package = "rabbiz-config", path = "../rabbiz-core/crates/rabbiz-config" }
+de-design = { path = "../rabbiz-core/crates/de-design" }
+de-paint = { path = "../rabbiz-core/crates/de-paint" }
 rabbiz-app-kit = { path = "crates/rabbiz-app-kit" }
 smithay-client-toolkit = "0.19"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

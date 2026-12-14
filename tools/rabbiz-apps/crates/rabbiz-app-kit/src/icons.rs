@@ -1,5 +1,5 @@
 //! Shared Material Icons Round codepoints (verified against the bundled
-//! `MaterialIconsRound-Regular.ttf` cmap in `tools/rabbiz-de/assets/fonts/`).
+//! `MaterialIconsRound-Regular.ttf` cmap in `tools/rabbiz-core/assets/fonts/`).
 //!
 //! Centralizes commonly duplicated icon constants across `rabbiz-*` apps.
 

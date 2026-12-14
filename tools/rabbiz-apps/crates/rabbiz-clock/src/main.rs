@@ -343,7 +343,7 @@ impl ClockApp {
 
 impl AppState for ClockApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-clock"
+        rabbiz_app_kit::identity::CLOCK
     }
     fn title(&self) -> &'static str {
         "Clock"

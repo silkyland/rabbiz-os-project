@@ -6,6 +6,9 @@
 tools/rabbiz-de/vendor/
 /backups/
 
+tools/rabbiz-core/target/
+tools/rabbiz-core/target-*/
+
 # rabbiz-de worktrees and Rust build artifacts
 .worktrees/
 tools/rabbiz-de/**/target/

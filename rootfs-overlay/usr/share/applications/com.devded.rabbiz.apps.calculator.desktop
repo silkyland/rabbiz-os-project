@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+GenericName=Calculator
+Comment=In-house A21s calculator
+Exec=rabbiz-calculator
+Icon=com.devded.rabbiz.apps.calculator
+StartupWMClass=com.devded.rabbiz.apps.calculator
+Categories=Utility;
+Terminal=false
+StartupNotify=true

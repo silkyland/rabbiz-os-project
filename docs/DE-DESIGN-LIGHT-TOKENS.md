@@ -1,6 +1,6 @@
 # RabbizOS "Cream Glass" light theme: token summary (DRAFT)
 
-Status: **proposal**, not yet applied to `tools/rabbiz-de/crates/de-design`. The owner
+Status: **proposal**, not yet applied to `tools/rabbiz-core/crates/de-design`. The owner
 preferred this direction over the dark plum shell on 2026-11-17. It is a hypothesis
 like every other design rule here: change it when evidence says so, and record the
 change (ADR) in the same MR that touches `de-design` and the goldens.

@@ -1,9 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/de-api",
-    "crates/de-design",
-    "crates/de-paint",
     "crates/de-ui",
     "crates/de-config",
     "crates/de-sim",
@@ -17,16 +14,22 @@ members = [
     "tests/smoke",
 ]
 
+[workspace.metadata.rabbiz]
+id = "com.devded.rabbiz.de"
+
 [workspace.package]
 edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.88"
 
 [workspace.dependencies]
-# Internal crates
-de-api = { path = "crates/de-api" }
-de-design = { path = "crates/de-design" }
-de-paint = { path = "crates/de-paint" }
+# Shared foundation
+rabbiz-config = { path = "../rabbiz-core/crates/rabbiz-config" }
+de-api = { path = "../rabbiz-core/crates/de-api" }
+de-design = { path = "../rabbiz-core/crates/de-design" }
+de-paint = { path = "../rabbiz-core/crates/de-paint" }
+
+# Desktop implementation
 de-ui = { path = "crates/de-ui" }
 de-config = { path = "crates/de-config" }
 de-sim = { path = "crates/de-sim" }

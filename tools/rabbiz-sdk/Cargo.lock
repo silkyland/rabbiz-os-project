@@ -590,16 +590,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "de-config"
-version = "0.1.0"
-dependencies = [
- "de-api",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
 name = "de-design"
 version = "0.1.0"
 dependencies = [
@@ -1844,13 +1834,15 @@ dependencies = [
  "accesskit",
  "accesskit_unix",
  "de-api",
- "de-config",
  "de-design",
  "de-paint",
  "libc",
+ "rabbiz-config",
  "serde_json",
  "smithay-client-toolkit",
+ "softbuffer",
  "wayland-protocols",
+ "winit",
 ]
 
 [[package]]
@@ -1858,14 +1850,24 @@ name = "rabbiz-cli"
 version = "0.1.0"
 dependencies = [
  "de-api",
- "de-config",
  "rabbiz-app-kit",
+ "rabbiz-config",
  "rabbiz-emu-proto",
  "rabbiz-emu-viewer",
  "rabbiz-flutter-runner",
  "rabbiz-pack",
  "rabbiz-sdk",
  "rabbiz-wasm-runner",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "rabbiz-config"
+version = "0.1.0"
+dependencies = [
+ "de-api",
  "serde",
  "serde_json",
  "toml",
@@ -1886,10 +1888,10 @@ name = "rabbiz-emu-viewer"
 version = "0.1.0"
 dependencies = [
  "de-api",
- "de-config",
  "de-design",
  "de-paint",
  "rabbiz-app-kit",
+ "rabbiz-config",
  "rabbiz-emu-proto",
  "serde",
  "serde_json",
@@ -1916,6 +1918,7 @@ dependencies = [
 name = "rabbiz-pack"
 version = "0.1.0"
 dependencies = [
+ "rabbiz-config",
  "serde",
  "serde_json",
  "toml",
@@ -1926,10 +1929,10 @@ name = "rabbiz-sdk"
 version = "0.1.0"
 dependencies = [
  "de-api",
- "de-config",
  "de-design",
  "de-paint",
  "rabbiz-app-kit",
+ "rabbiz-config",
  "serde",
  "serde_json",
 ]

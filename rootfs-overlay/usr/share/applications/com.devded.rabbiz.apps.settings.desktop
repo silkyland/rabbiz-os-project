@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+GenericName=System Settings
+Comment=Configure Wi-Fi, Bluetooth, display and more (rabbiz-shell)
+Exec=rabbiz-settings
+Icon=com.devded.rabbiz.apps.settings
+StartupWMClass=com.devded.rabbiz.apps.settings
+Categories=Settings;
+Terminal=false
+StartupNotify=true

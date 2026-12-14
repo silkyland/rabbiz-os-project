@@ -9,6 +9,7 @@
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DE_DIR="$REPO_ROOT/tools/rabbiz-de"
+python3 "$DE_DIR/scripts/prepare_smithay.py"
 GOLDEN_DIR="$DE_DIR/tests/golden"
 mode="--check"
 [[ "${1:-}" == "--bless" ]] && mode="--bless"

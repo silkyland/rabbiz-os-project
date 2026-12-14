@@ -456,7 +456,7 @@ impl PdfApp {
 
 impl AppState for PdfApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-pdf"
+        rabbiz_app_kit::identity::PDF
     }
     fn title(&self) -> &'static str {
         "PDF"

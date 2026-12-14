@@ -4,7 +4,7 @@ Status: **research and proposals**. The launcher runs the morph in `de-core`. De
 Written 2026-11-18.
 Like every rule here this is a hypothesis: the numbers below are starting points to be tuned by
 feel on the A21s, and any change to `de-design` must check the goldens and record the decision in
-the same change (see [DE-PLAN.md](DE-PLAN.md) §7.17a and `tools/rabbiz-de/crates/de-design/src/motion.rs`).
+the same change (see [DE-PLAN.md](DE-PLAN.md) §7.17a and `tools/rabbiz-core/crates/de-design/src/motion.rs`).
 
 ## 0. What was actually read
 

@@ -1436,7 +1436,7 @@ impl ContactsApp {
 
 impl AppState for ContactsApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-contacts"
+        rabbiz_app_kit::identity::CONTACTS
     }
     fn title(&self) -> &'static str {
         "Contacts"

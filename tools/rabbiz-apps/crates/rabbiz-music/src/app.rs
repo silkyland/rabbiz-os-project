@@ -510,7 +510,7 @@ impl MusicApp {
 
 impl AppState for MusicApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-music"
+        rabbiz_app_kit::identity::MUSIC
     }
     fn title(&self) -> &'static str {
         "Music"

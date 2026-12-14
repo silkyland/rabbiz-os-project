@@ -559,11 +559,11 @@ pub unsafe extern "C" fn rabbiz_app_run(cb: *const RabbizAppCallbacksC) -> i32 {
         // SAFETY: `cb` was checked for non-null.
         let cfg = unsafe { *cb };
         // SAFETY: `cstr_to_str` handles null pointers safely.
-        let app_id_str = unsafe { cstr_to_str(cfg.app_id) }.unwrap_or("rabbiz-c-app");
+        let app_id_str = unsafe { cstr_to_str(cfg.app_id) }.unwrap_or(rabbiz_sdk::identity::C_APP);
         // SAFETY: `cstr_to_str` handles null pointers safely.
         let title_str = unsafe { cstr_to_str(cfg.title) }.unwrap_or("Rabbiz C App");
 
-        let leaked_id: &'static str = Box::leak(app_id_str.to_string().into_boxed_str());
+        let leaked_id: &'static str = Box::leak(rabbiz_sdk::identity::canonical(app_id_str).to_string().into_boxed_str());
         let leaked_title: &'static str = Box::leak(title_str.to_string().into_boxed_str());
 
         let app = CCallbackApp {

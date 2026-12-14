@@ -31,3 +31,8 @@ assert.deepEqual(names(context.sortByName([entry('b', { name: 'Bravo' }), entry(
 assert.equal(context.matchesQuery(entry('x', { name: 'Google Chrome' }), 'chrome'), true);
 assert.equal(context.matchesQuery(entry('x', { name: 'Google Chrome' }), 'firefox'), false);
 console.log('app catalog: preferred apps, fallbacks, hidden entries and duplicate IDs: ok');
+
+assert.equal(context.canonicalId("a21s-gallery"), "com.devded.rabbiz.apps.photos");
+assert.equal(context.canonicalId("org.kde.index"), "org.kde.index");
+assert.equal(context.canonicalId("rabbiz-unregistered"), "rabbiz-unregistered");
+assert.deepEqual(ids([entry("rabbiz-camera"), entry("com.devded.rabbiz.apps.camera")]), ["com.devded.rabbiz.apps.camera"]);

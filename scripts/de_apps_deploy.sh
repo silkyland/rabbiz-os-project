@@ -92,6 +92,7 @@ esac
   exit 2
 }
 
+python3 "$REPO_ROOT/scripts/check_rabbiz_identity.py"
 # Collect app binaries only: drop dep-info *.d files and the app-kit lib.
 bins=()
 for f in "$bindir"/rabbiz-*; do
@@ -118,16 +119,31 @@ REMOTE_SCRIPT=$(mktemp)
 trap 'rm -f "$REMOTE_SCRIPT"; ssh -q "$HOST" "rm -rf -- \"\$1\"" _ "$tmp_remote" 2>/dev/null || true' EXIT
 for f in "${bins[@]}"; do
   scp -q "$f" "$HOST:$tmp_remote/$(basename "$f").new"
-  echo "   $(basename "$f")"
+  binary=$(basename "$f")
+  id="com.devded.rabbiz.apps.${binary#rabbiz-}"
+  share="$REPO_ROOT/rootfs-overlay/usr/share"
+  if [[ -f "$share/applications/$id.desktop" ]]; then
+    scp -q "$share/applications/$id.desktop" "$share/applications/$binary.desktop" \
+      "$share/icons/hicolor/scalable/apps/$id.svg" "$HOST:$tmp_remote/"
+  fi
+  echo "   $binary"
 done
 
 cat > "$REMOTE_SCRIPT" <<REMOTE
 set -eu
 STAGE='$tmp_remote'
 trap 'rm -rf -- "\$STAGE"' EXIT
+for icon in "\$STAGE"/*.svg; do
+  [ -f "\$icon" ] || continue
+  install -Dm0644 "\$icon" "/usr/share/icons/hicolor/scalable/apps/\$(basename "\$icon")"
+done
 for new in "\$STAGE"/*.new; do
   name=\$(basename "\$new" .new)
   install -m 0755 -o root -g root "\$new" "/usr/local/bin/\$name"
+done
+for desktop in "\$STAGE"/*.desktop; do
+  [ -f "\$desktop" ] || continue
+  install -Dm0644 "\$desktop" "/usr/share/applications/\$(basename "\$desktop")"
 done
 rm -rf -- "\$STAGE"
 REMOTE

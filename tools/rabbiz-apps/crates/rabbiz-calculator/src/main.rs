@@ -451,7 +451,7 @@ impl CalcApp {
 
 impl AppState for CalcApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-calculator"
+        rabbiz_app_kit::identity::CALCULATOR
     }
     fn title(&self) -> &'static str {
         "Calculator"
@@ -870,7 +870,7 @@ mod tests {
     #[test]
     fn app_state_smoke() {
         let mut app = CalcApp::new();
-        assert_eq!(app.app_id(), "rabbiz-calculator");
+        assert_eq!(app.app_id(), "com.devded.rabbiz.apps.calculator");
         assert_eq!(app.title(), "Calculator");
         app.input_char('2');
         app.input_char('+');

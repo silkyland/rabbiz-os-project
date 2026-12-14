@@ -246,7 +246,7 @@ pub fn default_catalog_items() -> Vec<CatalogItem> {
             update_available: false,
         },
         CatalogItem {
-            id: "com.devded.rabbiz-weather".into(),
+            id: rabbiz_app_kit::identity::WEATHER.into(),
             name: "Rabbiz Weather (.rbz SDK Package)".into(),
             version: "0.1.0".into(),
             summary: "First-party plum/copper mobile weather forecast & air quality card app".into(),
@@ -782,8 +782,8 @@ impl StoreApp {
         self.busy_item = None;
         let cmd_preview = item.source.cli_preview(&item.id, want_install);
 
-        // 1. Curated first-party .rbz app (`com.devded.rabbiz-weather`) installs real .desktop + SVG!
-        if item.id == "com.devded.rabbiz-weather" && !backend::dry_run() {
+        // 1. Curated first-party .rbz app (`com.devded.rabbiz.apps.weather`) installs real .desktop + SVG!
+        if item.id == rabbiz_app_kit::identity::WEATHER && !backend::dry_run() {
             match backend::install_curated_rbz_app(&item.id, &item.name, want_install) {
                 Ok(msg) => {
                     if let Some(it) = self.items.get_mut(idx) {
@@ -2375,7 +2375,7 @@ fn draw_line(c: &mut Canvas, s: &str, st: &text::LabelStyle, r: Rect) {
 
 impl AppState for StoreApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-store"
+        rabbiz_app_kit::identity::STORE
     }
 
     fn title(&self) -> &'static str {
@@ -2959,7 +2959,7 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("rabbiz-store-test-{}", std::process::id()));
 
         let mut app = StoreApp::with_state_path(tmp.join("state.json"));
-        assert_eq!(app.app_id(), "rabbiz-store");
+        assert_eq!(app.app_id(), "com.devded.rabbiz.apps.store");
         assert_eq!(app.pending_updates_count(), 5);
 
         app.tab = StoreTab::Updates;

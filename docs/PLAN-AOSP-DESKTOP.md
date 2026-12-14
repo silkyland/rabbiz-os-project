@@ -12,7 +12,7 @@
 1. **Immersive Fullscreen Toggle (ซ่อน Status Bar + Gesture Bar):**
    - **ไม่ควรบังคับหมุนเป็นแนวนอน** — ให้คง orientation ปัจจุบันไว้ (เช่น อ่าน PDF หรือแอปแนวตั้งจะได้พื้นที่เต็มจอในแนวตั้ง)
    - การหมุนแนวนอนสำหรับวิดีโอ/เกมใช้:
-     - `X-Rabbiz-Orientation=landscape` / `sensor_landscape` ใน `.desktop` ([orientation.rs](../tools/rabbiz-de/crates/de-api/src/orientation.rs))
+     - `X-Rabbiz-Orientation=landscape` / `sensor_landscape` ใน `.desktop` ([orientation.rs](../tools/rabbiz-core/crates/de-api/src/orientation.rs))
      - **AOSP-style Rotate Suggestion Pill**: เมื่อ Rotation Lock เปิดอยู่ แล้วผู้ใช้เอียงเครื่องเป็นแนวนอน ให้แสดงปุ่มหมุนชั่วคราวที่มุมล่างขวา 3 วินาที
 2. **Desktop Mode Toggle (สลับเข้าโหมด Desktop):**
    - **ควรสลับเป็นแนวนอนอัตโนมัติ** (`LandscapeCcw` → `1600×720` logical บน A21s; หรือ native landscape บนแท็บเล็ต/จอนอก)

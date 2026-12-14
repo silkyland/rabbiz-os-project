@@ -724,7 +724,7 @@ fn sms_node(
 
 impl AppState for SmsApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-sms"
+        rabbiz_app_kit::identity::SMS
     }
     fn title(&self) -> &'static str {
         "Messages"

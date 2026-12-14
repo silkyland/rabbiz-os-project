@@ -11,6 +11,9 @@ members = [
     "crates/rabbiz-cli",
 ]
 
+[workspace.metadata.rabbiz]
+id = "com.devded.rabbiz.sdk"
+
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
@@ -22,10 +25,10 @@ publish = false
 unsafe_code = "warn"
 
 [workspace.dependencies]
-de-api = { path = "../rabbiz-de/crates/de-api" }
-de-config = { path = "../rabbiz-de/crates/de-config" }
-de-design = { path = "../rabbiz-de/crates/de-design" }
-de-paint = { path = "../rabbiz-de/crates/de-paint" }
+de-api = { path = "../rabbiz-core/crates/de-api" }
+de-config = { package = "rabbiz-config", path = "../rabbiz-core/crates/rabbiz-config" }
+de-design = { path = "../rabbiz-core/crates/de-design" }
+de-paint = { path = "../rabbiz-core/crates/de-paint" }
 rabbiz-app-kit = { path = "../rabbiz-apps/crates/rabbiz-app-kit" }
 rabbiz-emu-proto = { path = "crates/rabbiz-emu-proto" }
 rabbiz-sdk = { path = "crates/rabbiz-sdk" }

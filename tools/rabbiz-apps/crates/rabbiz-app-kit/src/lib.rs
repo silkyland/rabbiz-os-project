@@ -49,3 +49,6 @@ pub fn load_theme() -> Theme {
     let prefs = de_config::Prefs::load();
     de_design::theme::theme_with(&prefs.theme_mode, &prefs.accent)
 }
+
+/// Canonical application identities from Rabbiz Core.
+pub use de_config::identity;

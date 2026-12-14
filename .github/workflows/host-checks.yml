@@ -15,6 +15,7 @@ jobs:
       - name: Seams, findings and app-logic tests (no Qt, no device)
         run: |
           set -e
+          python3 scripts/check_rabbiz_identity.py
           node scripts/check_shell_seams.mjs
           node scripts/check_findings.mjs
           node scripts/check_links.mjs
@@ -33,6 +34,24 @@ jobs:
               shellcheck -S error "$f"
             fi
           done
+
+  rabbiz-clients:
+    runs-on: macos-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/clients
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check shared libraries
+        working-directory: tools/rabbiz-core
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+      - name: Test clients without preparing a compositor
+        run: cargo test --locked --workspace --manifest-path tools/rabbiz-apps/Cargo.toml
 
   rabbiz-de:
     runs-on: ubuntu-latest
@@ -62,7 +81,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-rabbiz-de-
       - name: Check crate seams
-        run: python3 scripts/check_seams.py
+        run: |
+          python3 scripts/prepare_smithay.py
+          python3 scripts/check_seams.py
+          python3 -B scripts/test_seams.py
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run clippy

@@ -112,12 +112,8 @@ impl De {
     fn foreground_app_id(&self) -> Option<String> {
         let window = self.recent_windows().into_iter().next()?;
         let toplevel = window.toplevel()?;
-        smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
-            states
-                .data_map
-                .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
-                .and_then(|d| d.lock().ok()?.app_id.clone())
-        })
+        let id = crate::snapshots::window_app_id(toplevel);
+        (!id.is_empty()).then_some(id)
     }
 
     /// Timer entry (every ~100 ms): sample the accelerometer, debounce, and

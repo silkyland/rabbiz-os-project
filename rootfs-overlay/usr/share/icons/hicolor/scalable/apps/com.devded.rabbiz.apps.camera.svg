@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+<title>Camera</title>
+<rect width="128" height="128" rx="30" fill="#38263D"/>
+<path d="M24 43h18l7-10h30l7 10h18v52H24z" fill="none" stroke="#fff8f0" stroke-width="7" stroke-linejoin="round"/><circle cx="64" cy="68" r="15" fill="none" stroke="#efa578" stroke-width="7"/>
+</svg>

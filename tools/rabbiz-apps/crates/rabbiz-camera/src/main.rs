@@ -415,7 +415,7 @@ impl CameraApp {
 
 impl AppState for CameraApp {
     fn app_id(&self) -> &'static str {
-        "rabbiz-camera"
+        rabbiz_app_kit::identity::CAMERA
     }
 
     fn title(&self) -> &'static str {

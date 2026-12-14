@@ -217,7 +217,7 @@ impl De {
                         .iter()
                         .any(|n| n.id == id && n.app == "Files");
                     if is_files {
-                        let _ = self.launch.begin("rabbiz-files");
+                        let _ = self.launch.begin(de_config::identity::FILES);
                     }
                     self.dismiss_notification(id);
                 }
@@ -331,7 +331,13 @@ impl De {
 pub(super) fn pointer_bridge_app(app_id: &str, list: &str) -> bool {
     list.split(',')
         .map(str::trim)
-        .any(|p| !p.is_empty() && app_id.starts_with(p))
+        .any(|p| {
+            !p.is_empty()
+                && (app_id.starts_with(p)
+                    || de_config::identity::aliases(app_id)
+                        .iter()
+                        .any(|alias| alias.starts_with(p)))
+        })
 }
 
 /// Should a new contact be claimed by the shell instead of the client?

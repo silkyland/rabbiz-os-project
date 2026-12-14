@@ -160,16 +160,8 @@ impl AppManifest {
         if id.is_empty() || id != self.app.id {
             return Err("app.id must not be empty or have surrounding whitespace".to_string());
         }
-        if id.starts_with('.')
-            || id.starts_with('-')
-            || id.contains("..")
-            || !id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        {
-            return Err(format!(
-                "invalid app.id {id:?}: must match [A-Za-z0-9][A-Za-z0-9._-]* without '..'"
-            ));
+        if !de_config::identity::valid_app_id(id) {
+            return Err(format!("invalid app.id {id:?}. Use com.devded.rabbiz.apps.<slug> or a publisher ID"));
         }
         if self.app.name.trim().is_empty() || self.app.name.chars().any(char::is_control) {
             return Err("app.name must not be empty or contain control characters".to_string());
@@ -647,6 +639,9 @@ storage = true
 [mcp]
 enabled = true
 "#;
+        for invalid in ["com.devded.rabbiz.de", "com.devded.rabbiz.apps.Bad", "com.devded.rabbiz-foo"] {
+            assert!(AppManifest::from_toml_str(&toml_src.replace("com.example.hello", invalid)).is_err());
+        }
         let m = AppManifest::from_toml_str(toml_src).expect("parse manifest");
         assert_eq!(m.app.id, "com.example.hello");
         assert_eq!(m.app.kind, AppKind::Rust);
