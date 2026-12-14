@@ -335,6 +335,28 @@ fn cellular_cluster(c: &mut Canvas, info: &StatusInfo, x: i32, fg: [u8; 4], dim:
     x
 }
 
+/// Battery level bucket 0..=6, one per bar glyph (each bar ≈ 14.3 %).
+fn battery_level(pct: u8) -> u8 {
+    ((u16::from(pct) * 7) / 100).min(6) as u8
+}
+
+/// Material icon codepoint for each level: `battery_0_bar`..`battery_6_bar`.
+const BATTERY_LEVEL_GLYPHS: [&str; 7] = [
+    "\u{ebdc}", "\u{ebd9}", "\u{ebe0}", "\u{ebdd}", "\u{ebe2}", "\u{ebd4}", "\u{ebd2}",
+];
+
+/// Glyph for the battery slot: charging wins, then a full battery, else the
+/// bar level. Only the glyph and its colour vary; the slot geometry stays.
+fn battery_glyph(pct: u8, charging: bool, full: bool) -> &'static str {
+    if charging {
+        "\u{e1a3}" // battery_charging_full
+    } else if full {
+        "\u{ebd2}" // battery_6_bar
+    } else {
+        BATTERY_LEVEL_GLYPHS[usize::from(battery_level(pct))]
+    }
+}
+
 fn status_bar_fg(c: &mut Canvas, t: &Theme, info: &StatusInfo, fg: [u8; 4]) {
     use de_api::services::RingerMode;
     let w = c.size().w;
@@ -391,12 +413,14 @@ fn status_bar_fg(c: &mut Canvas, t: &Theme, info: &StatusInfo, fg: [u8; 4]) {
                 Point::new(x, 14),
             );
         }
-        let g = if info.charging || info.battery_full {
-            "\u{e1a3}" // battery_charging_full
+        let g = battery_glyph(pct, info.charging, info.battery_full);
+        let col = if info.charging {
+            t.accent
+        } else if pct < 15 {
+            t.danger
         } else {
-            "\u{e1a4}" // battery_full
+            fg
         };
-        let col = if info.charging { t.accent } else { fg };
         let r = draw(c, g, &ic(col), x - 26, 14, None);
         x = r.x - 8;
     }
@@ -583,6 +607,70 @@ mod tests {
             volte: true,
             strength: Some(3),
         }
+    }
+
+    #[test]
+    fn battery_level_bins_map_to_seven_glyphs() {
+        for (pct, level) in [
+            (0, 0),
+            (14, 0),
+            (15, 1),
+            (28, 1),
+            (29, 2),
+            (42, 2),
+            (43, 3),
+            (57, 3),
+            (58, 4),
+            (71, 4),
+            (72, 5),
+            (85, 5),
+            (86, 6),
+            (100, 6),
+        ] {
+            assert_eq!(battery_level(pct), level, "{pct}%");
+        }
+    }
+
+    #[test]
+    fn battery_glyph_prefers_charging_then_full() {
+        assert_eq!(battery_glyph(5, true, true), "\u{e1a3}");
+        assert_eq!(battery_glyph(100, false, true), "\u{ebd2}");
+        assert_eq!(battery_glyph(48, false, false), "\u{ebdd}");
+        assert_eq!(battery_glyph(5, false, false), "\u{ebdc}");
+    }
+
+    fn danger_pixels(px: &de_api::Pixels, danger: [u8; 4]) -> usize {
+        px.data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| **p == danger)
+            .count()
+    }
+
+    #[test]
+    fn low_battery_uses_danger_glyph_and_high_battery_does_not() {
+        let t = &de_design::tokens::DEFAULT;
+        let low = StatusInfo {
+            battery_pct: Some(5),
+            ..StatusInfo::default()
+        };
+        let high = StatusInfo {
+            battery_pct: Some(95),
+            ..StatusInfo::default()
+        };
+        let low_px = bar_pixels(&low);
+        let high_px = bar_pixels(&high);
+        assert_ne!(low_px.data, high_px.data, "5% and 95% must differ");
+        assert!(
+            danger_pixels(&low_px, t.danger) > 0,
+            "5% should paint the danger colour"
+        );
+        assert_eq!(
+            danger_pixels(&high_px, t.danger),
+            0,
+            "95% must not paint the danger colour"
+        );
     }
 
     #[test]
