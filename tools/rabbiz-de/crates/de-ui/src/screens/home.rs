@@ -1,6 +1,6 @@
 //! P2 home (M3-T2): wallpaper + parallax, status bar, compact Smart Widget
 //! (clock/date/charging line), 4×4 icon grid for the current page, page
-//! dots, search pill, and the pinned dock.
+//! dots, the drawer pill, and the pinned dock.
 //!
 //! The render is pure data-in/pixels-out: the compositor passes a wallpaper
 //! already cover-scaled and parallax-shifted (`de-paint::wallpaper`), icon
@@ -23,7 +23,7 @@ const LABEL_SHADOW: [u8; 4] = [0x00, 0x00, 0x00, 0x66];
 /// Geometry follows the Stitch light home (docs/DE-DESIGN-LIGHT-TOKENS.md,
 /// assets/design/light-v1/home.png) scaled to 720 px: a big clock and date
 /// at the left, a rounded search card, 4 columns of 112 px tiles, a small
-/// "Search" pill and a floating five-slot dock.
+/// "All apps" pill and a floating five-slot dock.
 const CELL_W: i32 = 168;
 const CELL_H: i32 = 172;
 const GRID_Y: i32 = 580;
@@ -33,6 +33,10 @@ const DOCK_ICON: i32 = 100;
 const LEFT: i32 = 44;
 const SEARCH_CARD_Y: i32 = 414;
 const SEARCH_CARD_H: i32 = 124;
+/// Portrait drawer-pill width: 200 px clipped the rounded end of the Thai
+/// "แอปทั้งหมด" label (ends 4 px from the edge); 208 px keeps 12 px clear
+/// without shrinking the body text.
+const PILL_W: i32 = 208;
 /// Icons per home page: 4×4 portrait, 8×2 landscape (same count, so page
 /// membership never changes when the device is turned).
 pub const PAGE_SIZE: usize = 16;
@@ -97,7 +101,7 @@ fn geo(size: Size) -> Geo {
             dock: Rect::new(16, size.h - 220, size.w - 32, 150),
             dock_radius: 60.0,
             search: Rect::new(LEFT, SEARCH_CARD_Y, size.w - LEFT * 2, SEARCH_CARD_H),
-            pill: Rect::new((size.w - 200) / 2, size.h - 308, 200, 84),
+            pill: Rect::new((size.w - PILL_W) / 2, size.h - 308, PILL_W, 84),
             clock_xy: (LEFT - 4, 118),
             clock_size: 156.0,
             date_xy: (LEFT, 318),
@@ -182,7 +186,7 @@ pub enum HomeHit {
     Dock(usize),
     /// The search card (→ opens search).
     Search,
-    /// The small "Search" pill above the dock (→ opens the app drawer).
+    /// The small "All apps" pill above the dock (→ opens the app drawer).
     Drawer,
 }
 
@@ -201,9 +205,20 @@ fn search_card(size: Size) -> Rect {
     geo(size).search
 }
 
-/// The small "Search" pill above the dock: opens the app drawer.
+/// The small "All apps" pill above the dock: opens the app drawer.
 fn drawer_pill(size: Size) -> Rect {
     geo(size).pill
+}
+
+/// Glyph and locale key painted inside the drawer pill. At rest it names the
+/// action (apps glyph + the drawer title, also used by its a11y node); while
+/// an app is dragged over it, it turns into the remove target.
+fn pill_ink(removing: bool) -> (&'static str, &'static str) {
+    if removing {
+        ("\u{e872}", "home.remove_from_home") // delete
+    } else {
+        ("\u{e5c3}", "drawer.title") // apps
+    }
 }
 
 fn grid_icon(size: Size, cell: Rect) -> Rect {
@@ -241,7 +256,7 @@ pub fn focus_rect(size: Size, hit: HomeHit, dock_len: usize) -> Option<Rect> {
 }
 
 /// Hit-test `pos` against the same geometry [`render`] paints: grid cells,
-/// the search pill, dock slots. Pure — `de-core` calls it on
+/// the drawer pill, dock slots. Pure — `de-core` calls it on
 /// [`crate::gestures::Gesture::Tap`].
 #[must_use]
 pub fn hit_test(size: Size, pos: Point, apps_on_page: usize, dock_len: usize) -> Option<HomeHit> {
@@ -277,7 +292,7 @@ pub enum DropTarget {
     Grid(usize),
     /// Dock slot (`0..dock slots`).
     Dock(usize),
-    /// Remove from Home and dock by dropping on the Search pill.
+    /// Remove from Home and dock by dropping on the drawer pill.
     Remove,
 }
 
@@ -516,8 +531,10 @@ pub fn render_with_hidden(
         }
     }
 
-    // Small "Search" pill above the dock (opens the drawer).
+    // Small "All apps" pill above the dock (opens the drawer). While an app
+    // is dragged over it, it turns into the destructive remove target.
     let pill = drawer_pill(size);
+    let (glyph, label_key) = pill_ink(m.removing_app);
     c.fill_rounded_rect(
         pill,
         tokens::RADIUS_PILL,
@@ -525,11 +542,7 @@ pub fn render_with_hidden(
     );
     chrome::draw_ink_centered(
         &mut c,
-        if m.removing_app {
-            "\u{e872}"
-        } else {
-            "\u{e8b6}"
-        },
+        glyph,
         &text::LabelStyle::icon(
             28.0,
             if m.removing_app {
@@ -542,11 +555,7 @@ pub fn render_with_hidden(
     );
     chrome::draw(
         &mut c,
-        s.get(if m.removing_app {
-            "home.remove_from_home"
-        } else {
-            "home.search_pill"
-        }),
+        s.get(label_key),
         &style::body(if m.removing_app {
             t.text_on_accent
         } else {
@@ -911,7 +920,33 @@ mod tests {
     }
 
     #[test]
-    fn remove_target_changes_the_search_pill_into_a_clear_action() {
+    fn pill_ink_matches_the_action() {
+        // Resting pill names the real action: apps glyph + drawer title.
+        assert_eq!(pill_ink(false), ("\u{e5c3}", "drawer.title"));
+        // Dragging over it keeps the destructive remove affordance.
+        assert_eq!(pill_ink(true), ("\u{e872}", "home.remove_from_home"));
+    }
+
+    #[test]
+    fn drawer_pill_label_fits_both_locales_and_orientations() {
+        for locale in [crate::i18n::Locale::En, crate::i18n::Locale::Th] {
+            let s = Strings::load(locale);
+            let label = s.get("drawer.title");
+            let px = text::label(label, style::body([0, 0, 0, 255]), None).expect("label raster");
+            for size in [Size::new(720, 1600), Size::new(1600, 720)] {
+                let pill = drawer_pill(size);
+                let right = pill.x + 72 + px.width() as i32;
+                assert!(
+                    right <= pill.right() - 12,
+                    "{locale:?} {size:?}: label ends at {right}, pill ends at {} (text {label:?})",
+                    pill.right()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn remove_target_changes_the_drawer_pill_into_a_clear_action() {
         let size = Size::new(720, 1600);
         let normal = render(
             size,
