@@ -140,7 +140,12 @@ impl Run {
         );
         if app_status_bar_visible {
             let status = self.de.shell_meta().0;
-            let size = de_api::Size::new(self.de.output.width as i32, de_ui::chrome::STATUS_H);
+            let out_size = de_api::Size::new(
+                self.de.output.width as i32,
+                self.de.output.height as i32,
+            );
+            let size =
+                de_api::Size::new(out_size.w, de_ui::chrome::status_height(out_size));
             let cache_matches =
                 self.de
                     .app_status_cache

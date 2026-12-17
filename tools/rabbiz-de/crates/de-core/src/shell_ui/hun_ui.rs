@@ -6,7 +6,7 @@ use std::any::Any;
 use std::time::Instant;
 
 use de_api::{Pixels, Point, Rect, Size};
-use de_design::tokens::{self, Theme};
+use de_design::tokens::Theme;
 use de_ui::hun::{HunCandidate, HunContext, HunOutcome, HunPriority, HunState};
 use de_ui::screens::hun_banner::{self, HunBannerHit, HunBannerModel};
 
@@ -77,7 +77,6 @@ pub(crate) struct HunFx {
     pub generation: u64,
     pub tex_generation: u64,
     dirty: bool,
-    pub top_inset: i32,
     drag: HunTouchDrag,
 }
 
@@ -100,7 +99,6 @@ impl HunFx {
             generation: 0,
             tex_generation: u64::MAX,
             dirty: false,
-            top_inset: tokens::STATUS_BAR_HEIGHT,
             drag: HunTouchDrag::default(),
         }
     }
@@ -274,7 +272,7 @@ impl HunFx {
         let data = self.active_model.as_ref()?;
         Some(hun_banner::banner_rect(
             output,
-            self.top_inset,
+            de_ui::chrome::status_height(output),
             !data.actions.is_empty(),
         ))
     }
@@ -384,6 +382,7 @@ impl HunFx {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use de_design::tokens;
     use de_ui::hun::DEFAULT_TIMEOUT_MS;
 
     fn normal(id: u32) -> (HunCandidate, HunBannerData) {
@@ -429,7 +428,7 @@ mod tests {
         let rect = fx.banner_rect(output).expect("visible banner rect");
         assert_eq!(
             rect.y,
-            tokens::STATUS_BAR_HEIGHT + hun_banner::BANNER_TOP_GAP
+            de_ui::chrome::status_height(output) + hun_banner::BANNER_TOP_GAP
         );
         assert_eq!(rect.h, hun_banner::BANNER_H_ACTIONS);
 
@@ -444,6 +443,35 @@ mod tests {
         // mark_stale re-arms rasterization.
         fx.mark_stale();
         assert!(fx.take_render_pixels(&tokens::LIGHT, output).is_some());
+    }
+
+    #[test]
+    fn banner_rect_follows_status_height_at_reference_and_seam() {
+        for (output, expected_inset) in [
+            (Size::new(720, 1600), 56),
+            (Size::new(1080, 2400), 84),
+        ] {
+            let mut fx = HunFx::new();
+            let (cand, data) = normal(1);
+            assert!(fx.enqueue(cand, data, HunContext::default(), 100));
+            let rect = fx.banner_rect(output).expect("visible banner rect");
+            assert_eq!(
+                de_ui::chrome::status_height(output),
+                expected_inset,
+                "{output:?}"
+            );
+            assert_eq!(
+                rect.y,
+                expected_inset + hun_banner::BANNER_TOP_GAP,
+                "banner must start below the status bar at {output:?}"
+            );
+            assert!(rect.y >= expected_inset, "{output:?}");
+            let (px, drawn_rect) = fx
+                .take_render_pixels(&tokens::DARK, output)
+                .expect("dirty banner renders");
+            assert_eq!(drawn_rect, rect);
+            assert_eq!(px.size, rect.size());
+        }
     }
 
     #[test]

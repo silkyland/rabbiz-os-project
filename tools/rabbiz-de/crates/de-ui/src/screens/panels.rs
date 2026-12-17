@@ -89,7 +89,7 @@ pub fn notif_layout(size: Size, count: usize, has_media: bool) -> NotifLayout {
     let bottom = size.h - NAV_RESERVE;
     let (col_x, col_w, mut y, media_col) = if is_landscape(size) {
         let x = SIDE + LAND_LEFT_W + SIDE;
-        (x, size.w - x - SIDE, tokens::STATUS_BAR_HEIGHT + 16, true)
+        (x, size.w - x - SIDE, chrome::status_height(size) + 16, true)
     } else {
         (SIDE, size.w - SIDE * 2, NOTIF_TOP, false)
     };
@@ -809,6 +809,29 @@ mod tests {
         // Portrait: media sits above the first card, full width.
         let p = notif_layout(SIZE, 3, true);
         assert!(p.media.unwrap().y + p.media.unwrap().h < p.cards[0].y);
+    }
+
+    #[test]
+    fn notif_column_follows_status_height_at_reference_and_seam() {
+        for (size, expected_inset) in [
+            (Size::new(1600, 720), 56),
+            (Size::new(2400, 1080), 84),
+        ] {
+            assert!(is_landscape(size));
+            let inset = chrome::status_height(size);
+            assert_eq!(inset, expected_inset, "{size:?}");
+            let l = notif_layout(size, 6, true);
+            assert_eq!(l.cards[0].y, expected_inset + 16, "column y at {size:?}");
+            assert_eq!(
+                l.list.y, expected_inset + 16,
+                "list column y at {size:?}"
+            );
+            assert_eq!(
+                l.cards[0].y,
+                inset + 16,
+                "column must match the status bar at {size:?}"
+            );
+        }
     }
 
     #[test]

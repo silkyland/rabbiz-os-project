@@ -16,7 +16,7 @@ pub fn render(size: Size, s: &Strings, t: &Theme, clock: &str) -> de_api::Pixels
     c.fill_rect(Rect::new(0, 0, size.w, size.h), t.scrim);
     let sheet = Rect::new(
         chrome::MARGIN / 2,
-        chrome::STATUS_H + 8,
+        chrome::status_height(size) + 8,
         size.w - chrome::MARGIN,
         (size.h * 3 / 5).min(900),
     );

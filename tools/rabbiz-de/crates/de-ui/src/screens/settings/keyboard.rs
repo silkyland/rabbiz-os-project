@@ -25,21 +25,21 @@ pub enum KeyboardHit {
 
 const ROW_H: i32 = 88;
 
-fn back_rect() -> Rect {
-    Rect::new(chrome::MARGIN - 8, chrome::STATUS_H + 16, 64, 56)
+fn back_rect(size: Size) -> Rect {
+    Rect::new(chrome::MARGIN - 8, chrome::status_height(size) + 16, 64, 56)
 }
 
 fn toggle_row_rect(size: Size) -> Rect {
     Rect::new(
         chrome::MARGIN,
-        chrome::STATUS_H + 96,
+        chrome::status_height(size) + 96,
         chrome::content_w(size),
         ROW_H,
     )
 }
 
 fn option_row_rect(size: Size, index: usize) -> Rect {
-    let base_y = chrome::STATUS_H + 96 + ROW_H + 56;
+    let base_y = chrome::status_height(size) + 96 + ROW_H + 56;
     Rect::new(
         chrome::MARGIN,
         base_y + index as i32 * ROW_H,
@@ -51,7 +51,7 @@ fn option_row_rect(size: Size, index: usize) -> Rect {
 /// Hit-test the Keyboard settings subpage.
 #[must_use]
 pub fn hit_test(size: Size, options: &[KeyboardOption], pos: Point) -> Option<KeyboardHit> {
-    if back_rect().contains(pos) {
+    if back_rect(size).contains(pos) {
         return Some(KeyboardHit::Back);
     }
     if toggle_row_rect(size).contains(pos) {
@@ -83,7 +83,7 @@ pub fn render(
     chrome::status_bar(&mut c, t, &chrome::StatusInfo::new(clock, ""));
 
     // Header: back arrow + title.
-    let br = back_rect();
+    let br = back_rect(size);
     chrome::draw_ink_centered(
         &mut c,
         "\u{e5c4}",
@@ -95,7 +95,7 @@ pub fn render(
         s.get("settings.keyboard"),
         &style::h2(t.text),
         br.x + br.w + 4,
-        chrome::STATUS_H + 24,
+        chrome::status_height(size) + 24,
         None,
     );
 

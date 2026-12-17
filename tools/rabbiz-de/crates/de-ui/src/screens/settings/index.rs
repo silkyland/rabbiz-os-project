@@ -26,7 +26,7 @@ const SECTIONS: &[&str] = &[
 /// Hit-test the settings index rows (returns index into `SECTIONS`).
 #[must_use]
 pub fn hit_test(size: Size, pos: de_api::Point) -> Option<usize> {
-    let mut y = chrome::STATUS_H + 104;
+    let mut y = chrome::status_height(size) + 104;
     for i in 0..SECTIONS.len() {
         let r = Rect::new(chrome::MARGIN, y, chrome::content_w(size), 88);
         if r.contains(pos) {
@@ -66,10 +66,10 @@ pub fn render_index_with_keyboard(
         s.get("settings.title"),
         &style::h2(t.text),
         chrome::MARGIN,
-        chrome::STATUS_H + 24,
+        chrome::status_height(size) + 24,
         None,
     );
-    let mut y = chrome::STATUS_H + 96;
+    let mut y = chrome::status_height(size) + 96;
     for (i, key) in SECTIONS.iter().enumerate() {
         if y + 88 > size.h - chrome::NAV_H - 16 {
             break;

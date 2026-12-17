@@ -22,7 +22,7 @@ pub fn render(
     let h = 120 + rows.len() as i32 * 88;
     let sheet = Rect::new(
         chrome::MARGIN,
-        chrome::STATUS_H + 24,
+        chrome::status_height(size) + 24,
         chrome::content_w(size),
         h.min(size.h - 300),
     );

@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn banner_rect_geometry_plain_and_actions() {
         let output = Size::new(720, 1600);
-        let top_inset = tokens::STATUS_BAR_HEIGHT;
+        let top_inset = crate::chrome::status_height(output);
 
         let plain = banner_rect(output, top_inset, false);
         assert_eq!(plain.y, top_inset + BANNER_TOP_GAP);
@@ -225,6 +225,21 @@ mod tests {
         assert_eq!(tablet.w, BANNER_MAX_W);
         assert_eq!(tablet.x, (1280 - BANNER_MAX_W) / 2);
         assert_eq!(tablet.y, 52);
+    }
+
+    #[test]
+    fn banner_top_follows_status_height_at_reference_and_seam() {
+        for (size, expected_inset) in [
+            (Size::new(720, 1600), 56),
+            (Size::new(1080, 2400), 84),
+        ] {
+            let inset = crate::chrome::status_height(size);
+            assert_eq!(inset, expected_inset, "{size:?}");
+            let plain = banner_rect(size, inset, false);
+            let with_actions = banner_rect(size, inset, true);
+            assert_eq!(plain.y, expected_inset + BANNER_TOP_GAP, "{size:?}");
+            assert_eq!(with_actions.y, plain.y, "{size:?}");
+        }
     }
 
     #[test]

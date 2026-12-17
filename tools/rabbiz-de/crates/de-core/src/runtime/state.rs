@@ -58,12 +58,12 @@ pub(crate) const MOCK_NOTIFICATION_BASE: u32 = 10_000;
 use smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager;
 use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
 
-pub(crate) fn system_bar_insets(immersive: bool) -> de_api::EdgeInsets {
+pub(crate) fn system_bar_insets(size: de_api::Size, immersive: bool) -> de_api::EdgeInsets {
     if immersive {
         de_api::EdgeInsets::ZERO
     } else {
         de_api::EdgeInsets::new(
-            de_ui::chrome::STATUS_H,
+            de_ui::chrome::status_height(size),
             0,
             de_design::tokens::GESTURE_BAR_HEIGHT,
             0,
@@ -905,7 +905,7 @@ pub fn init(flags: &Flags, display: &mut Display<De>) -> Result<De, InitError> {
         last_hun_notif_id: 0,
         lifecycle: de_system::lifecycle::LifecycleManager::default(),
         insets: de_api::WindowInsets {
-            system_bars: system_bar_insets(false),
+            system_bars: system_bar_insets(de_api::Size::new(out_w, out_h), false),
             cutout: de_api::EdgeInsets::ZERO,
             ime: de_api::EdgeInsets::ZERO,
         },
@@ -1067,7 +1067,11 @@ impl De {
             return;
         }
         self.immersive = enabled;
-        self.insets.system_bars = system_bar_insets(enabled);
+        let out = de_api::Size::new(
+            self.output.width as i32,
+            self.output.height as i32,
+        );
+        self.insets.system_bars = system_bar_insets(out, enabled);
         self.reconfigure_windows_for_mode();
         self.sync_layer_insets();
         self.shell_dirty = true;
@@ -1258,10 +1262,28 @@ mod tests {
 
     #[test]
     fn system_bar_insets_reserve_the_compositor_status_bar() {
-        let visible = system_bar_insets(false);
-        assert_eq!(visible.top, de_ui::chrome::STATUS_H);
-        assert_eq!(visible.bottom, de_design::tokens::GESTURE_BAR_HEIGHT);
-        assert_eq!(system_bar_insets(true), de_api::EdgeInsets::ZERO);
+        for (size, ff, expected) in [
+            (
+                de_api::Size::new(720, 1600),
+                de_design::motion::FormFactor::Handset,
+                56,
+            ),
+            (
+                de_api::Size::new(1080, 2400),
+                de_design::motion::FormFactor::Tablet,
+                84,
+            ),
+        ] {
+            let visible = system_bar_insets(size, false);
+            assert_eq!(
+                visible.top,
+                de_design::metrics::Metrics::for_display(size, ff).status_bar
+            );
+            assert_eq!(visible.top, de_ui::chrome::status_height(size));
+            assert_eq!(visible.top, expected);
+            assert_eq!(visible.bottom, de_design::tokens::GESTURE_BAR_HEIGHT);
+            assert_eq!(system_bar_insets(size, true), de_api::EdgeInsets::ZERO);
+        }
     }
 
     #[test]

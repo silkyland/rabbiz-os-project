@@ -80,8 +80,13 @@ const KEYPAD_ROWS: [[BouncerHit; 3]; 4] = [
     ],
 ];
 
-fn cancel_rect() -> Rect {
-    Rect::new(chrome::MARGIN, chrome::STATUS_H + 16, CANCEL_W, CANCEL_H)
+fn cancel_rect(size: Size) -> Rect {
+    Rect::new(
+        chrome::MARGIN,
+        chrome::status_height(size) + 16,
+        CANCEL_W,
+        CANCEL_H,
+    )
 }
 
 fn emergency_rect(size: Size) -> Rect {
@@ -93,7 +98,7 @@ fn emergency_rect(size: Size) -> Rect {
 fn keypad_rects(size: Size) -> [(BouncerHit, Rect); 12] {
     let max_by_w = (chrome::content_w(size) - KEY_COL_GAP * 2) / 3;
     let emerg_top = emergency_rect(size).y;
-    let top_reserved = chrome::STATUS_H + 340;
+    let top_reserved = chrome::status_height(size) + 340;
     let avail_h = (emerg_top - 40 - top_reserved).max(240);
     let max_by_h = (avail_h - KEY_ROW_GAP * 3) / 4;
     let key_d = KEY_D_MAX.min(max_by_w).min(max_by_h).max(48);
@@ -133,7 +138,7 @@ fn tr<'a>(strings: &'a Strings, key: &'a str, default: &'a str) -> &'a str {
 /// `Submit`) are disabled, while `Cancel` and `Emergency` remain tappable.
 #[must_use]
 pub fn hit(size: Size, p: Point, m: &BouncerModel) -> Option<BouncerHit> {
-    if cancel_rect().contains(p) {
+    if cancel_rect(size).contains(p) {
         return Some(BouncerHit::Cancel);
     }
     if m.emergency_available && emergency_rect(size).contains(p) {
@@ -159,7 +164,7 @@ pub fn render(size: Size, theme: &Theme, m: &BouncerModel, strings: &Strings) ->
     c.fill_rect(Rect::new(0, 0, size.w, size.h), [0x10, 0x0B, 0x14, 0xA8]);
 
     // Top-left Cancel / back pill.
-    let cancel = cancel_rect();
+    let cancel = cancel_rect(size);
     c.fill_rounded_rect(cancel, tokens::RADIUS_PILL, [0xFF, 0xF8, 0xF0, 0x2E]);
     chrome::draw_ink_centered(
         &mut c,
@@ -169,7 +174,7 @@ pub fn render(size: Size, theme: &Theme, m: &BouncerModel, strings: &Strings) ->
     );
 
     // Title.
-    let title_y = chrome::STATUS_H + 104;
+    let title_y = chrome::status_height(size) + 104;
     chrome::draw_centered(
         &mut c,
         tr(strings, "bouncer.enter_pin", "Enter PIN"),
@@ -332,7 +337,7 @@ mod tests {
 
         // Cancel and Emergency pills hit at their centers.
         assert_eq!(
-            hit(size, center(cancel_rect()), &m),
+            hit(size, center(cancel_rect(size)), &m),
             Some(BouncerHit::Cancel)
         );
         assert_eq!(
@@ -361,7 +366,7 @@ mod tests {
             assert_eq!(hit(size, center(rect), &m), None);
         }
         assert_eq!(
-            hit(size, center(cancel_rect()), &m),
+            hit(size, center(cancel_rect(size)), &m),
             Some(BouncerHit::Cancel)
         );
         assert_eq!(

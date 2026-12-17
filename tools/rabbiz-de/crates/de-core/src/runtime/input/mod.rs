@@ -248,9 +248,10 @@ mod tests {
     /// while a shell screen is foreground.
     #[test]
     fn claim_touch_decision_table() {
+        let size = de_api::Size::new(720, 1600);
         assert_eq!(
-            crate::runtime::state::system_bar_insets(false).top,
-            de_ui::chrome::STATUS_H,
+            crate::runtime::state::system_bar_insets(size, false).top,
+            de_ui::chrome::status_height(size),
             "the visible compositor status bar must match the reserved app inset"
         );
         for zone in [

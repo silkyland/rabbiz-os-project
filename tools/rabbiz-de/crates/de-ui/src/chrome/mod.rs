@@ -6,11 +6,40 @@ pub mod menu;
 pub mod nav_bar;
 
 use de_api::{Point, Rect, Size};
+use de_design::metrics::Metrics;
+use de_design::motion::FormFactor;
+use de_design::status_bar::StatusBarMetrics;
 use de_design::tokens::{self, Theme};
+use de_design::type_scale::TypeStyle;
 use de_paint::{text, Canvas};
 
-/// Status bar height incl. cutout inset (§7.17: 56 px).
-pub const STATUS_H: i32 = tokens::STATUS_BAR_HEIGHT;
+/// Reference form factor for shell sizing at `size`: the same handset/tablet
+/// split used by the golden harness (shortest side 900 px).
+fn reference_form_factor(size: Size) -> FormFactor {
+    if size.w.min(size.h) >= 900 {
+        FormFactor::Tablet
+    } else {
+        FormFactor::Handset
+    }
+}
+
+/// Shell metrics for `size`, scaled from the 720×1600 reference layout.
+fn shell_metrics(size: Size) -> Metrics {
+    Metrics::for_display(size, reference_form_factor(size))
+}
+
+/// Status bar height in px for `size`: 56 px at 720×1600 and 84 px at the
+/// 1080×2400 seam. Every status-bar consumer must ask this instead of a const.
+#[must_use]
+pub fn status_height(size: Size) -> i32 {
+    status_bar_metrics(size).height
+}
+
+/// Status-bar sizing from AOSP SystemUI numbers (see `de-design::status_bar`).
+fn status_bar_metrics(size: Size) -> StatusBarMetrics {
+    StatusBarMetrics::for_metrics(shell_metrics(size))
+}
+
 /// Nav pill area (gesture bar 32 px).
 pub const NAV_H: i32 = tokens::GESTURE_BAR_HEIGHT;
 /// Page margin (§7.17: 24 px).
@@ -250,8 +279,9 @@ impl StatusInfo {
     }
 }
 
-/// 56 px status bar: clock left (tnum), privacy dots beside it, then
+/// Status bar: clock left (tnum), privacy dots beside it, then
 /// airplane/DND/BT/Wi-Fi glyphs and the battery block right-aligned.
+/// Height and type follow the display size (`status_height`).
 pub fn status_bar(c: &mut Canvas, t: &Theme, info: &StatusInfo) {
     status_bar_fg(c, t, info, t.text);
 }
@@ -260,11 +290,27 @@ pub fn status_bar(c: &mut Canvas, t: &Theme, info: &StatusInfo) {
 /// stays readable on any wallpaper (the light theme's `t.text` is dark plum
 /// and disappears on dark wallpapers).
 pub fn status_bar_on_wallpaper(c: &mut Canvas, t: &Theme, info: &StatusInfo) {
+    let h = status_height(c.size());
     c.fill_rect(
-        Rect::new(0, 0, c.size().w, tokens::STATUS_BAR_HEIGHT),
+        Rect::new(0, 0, c.size().w, h),
         [0x10, 0x0B, 0x14, 0x59], // plum ~35%
     );
     status_bar_fg(c, t, info, [0xFF, 0xF8, 0xF0, 0xFF]); // cream
+}
+
+/// Label style from a de-design type style plus colour.
+fn type_style(ts: TypeStyle, color: [u8; 4]) -> text::LabelStyle {
+    text::LabelStyle::from_type(ts, color)
+}
+
+/// Top y that centres a line box of `line_h` in a `bar_h` bar.
+fn centered_y(bar_h: i32, line_h: f32) -> i32 {
+    (bar_h - line_h.round() as i32) / 2
+}
+
+/// Reference pixel value scaled for the current bar.
+fn scaled(base: i32, scale: f32) -> i32 {
+    (base as f32 * scale).round() as i32
 }
 
 /// Blit `s` so its right edge sits at `x`; returns the new left edge.
@@ -281,55 +327,64 @@ fn draw_right(c: &mut Canvas, s: &str, st: &text::LabelStyle, x: i32, y: i32) ->
 }
 
 /// Four rising bars (AOSP `SignalStrength` levels 0..=4); `None` = all dim.
-/// Drawn, not a font glyph, so the level actually shows.
-fn signal_bars(c: &mut Canvas, x: i32, level: Option<u8>, fg: [u8; 4], dim: [u8; 4]) {
-    const H: [i32; 4] = [7, 11, 15, 19];
-    const BASE: i32 = 40; // baseline aligned with the 14..40 icon band
+/// Drawn, not a font glyph, so the level actually shows. Geometry comes from
+/// the status-bar metrics (reference heights 8/13/18/22, width 5, pitch 7).
+fn signal_bars(
+    c: &mut Canvas,
+    x: i32,
+    level: Option<u8>,
+    sb: &StatusBarMetrics,
+    fg: [u8; 4],
+    dim: [u8; 4],
+) {
     let lv = level.unwrap_or(0).min(4);
-    for (i, h) in H.iter().enumerate() {
+    for (i, h) in sb.signal_bars.iter().enumerate() {
         let col = if (i as u8) < lv { fg } else { dim };
-        c.fill_rounded_rect(Rect::new(x + i as i32 * 6, BASE - h, 4, *h), 1.5, col);
-    }
-}
-
-/// Small bold label for the `4G+`/`VoLTE` badges and the carrier text.
-fn badge_style(col: [u8; 4]) -> text::LabelStyle {
-    text::LabelStyle {
-        size: 18.0,
-        line_height: 22.0,
-        weight: 600,
-        color: col,
-        ..Default::default()
+        c.fill_rounded_rect(
+            Rect::new(
+                x + i as i32 * sb.signal_bar_pitch,
+                sb.signal_baseline - h,
+                sb.signal_bar_w,
+                *h,
+            ),
+            1.5,
+            col,
+        );
     }
 }
 
 /// Mobile cluster per SIM (`SignalClusterView`), walking right→left from
 /// `x`: bars, slot digit (multi-SIM only), `data_type`, `VoLTE` badge.
 /// Returns the next free x. Hidden in airplane mode, like Android.
-fn cellular_cluster(c: &mut Canvas, info: &StatusInfo, x: i32, fg: [u8; 4], dim: [u8; 4]) -> i32 {
+fn cellular_cluster(
+    c: &mut Canvas,
+    info: &StatusInfo,
+    x: i32,
+    sb: &StatusBarMetrics,
+    fg: [u8; 4],
+    dim: [u8; 4],
+) -> i32 {
     if info.airplane {
         return x;
     }
+    let scale = sb.scale;
+    let digit_y = centered_y(sb.height, sb.sim_digit.line_height);
+    let badge_y = centered_y(sb.height, sb.badge.line_height);
+    let digit_st = type_style(sb.sim_digit, fg);
+    let badge_st = type_style(sb.badge, fg);
     let mut x = x;
     for (i, slot) in info.cellular.iter().enumerate().rev() {
-        let bars_w = 4 * 4 + 3 * 2; // 4 bars × 4 px + 3 × 2 px gaps
-        signal_bars(c, x - bars_w, slot.strength, fg, dim);
-        x -= bars_w + 6;
+        let bars_w = sb.signal_bar_w + 3 * sb.signal_bar_pitch;
+        signal_bars(c, x - bars_w, slot.strength, sb, fg, dim);
+        x -= bars_w + scaled(6, scale);
         if info.cellular.len() > 1 {
-            let mini = text::LabelStyle {
-                size: 13.0,
-                line_height: 16.0,
-                weight: 600,
-                color: fg,
-                ..Default::default()
-            };
-            x = draw_right(c, &(i + 1).to_string(), &mini, x, 12) - 4;
+            x = draw_right(c, &(i + 1).to_string(), &digit_st, x, digit_y) - scaled(4, scale);
         }
         if let Some(ty) = &slot.data_type {
-            x = draw_right(c, ty, &badge_style(fg), x, 18) - 5;
+            x = draw_right(c, ty, &badge_st, x, badge_y) - scaled(5, scale);
         }
         if slot.volte {
-            x = draw_right(c, "VoLTE", &badge_style(fg), x, 18) - 10;
+            x = draw_right(c, "VoLTE", &badge_st, x, badge_y) - scaled(10, scale);
         }
     }
     x
@@ -360,25 +415,33 @@ fn battery_glyph(pct: u8, charging: bool, full: bool) -> &'static str {
 fn status_bar_fg(c: &mut Canvas, t: &Theme, info: &StatusInfo, fg: [u8; 4]) {
     use de_api::services::RingerMode;
     let w = c.size().w;
-    let ic = |col: [u8; 4]| text::LabelStyle::icon(22.0, col);
+    let sb = status_bar_metrics(c.size());
+    let bar_h = sb.height;
+    let scale = sb.scale;
+    let ic = |col: [u8; 4]| text::LabelStyle::icon(sb.icon_px, col);
     let fg_dim = [fg[0], fg[1], fg[2], (u16::from(fg[3]) * 3 / 5) as u8];
     // Left: clock after the 72 px cutout inset.
     let clock_r = draw(
         c,
         &info.clock,
-        &style::label(fg),
+        &type_style(sb.clock, fg),
         tokens::CUTOUT_INSET,
-        14,
+        centered_y(bar_h, sb.clock.line_height),
         None,
     );
     // Privacy dots right after the clock (green camera/mic, §7.17).
-    let mut dot_x = clock_r.x + clock_r.w + 12;
+    let mut dot_x = clock_r.x + clock_r.w + scaled(12, scale);
+    let dot_y = (bar_h - sb.privacy_dot) / 2;
     for active in [info.privacy_cam, info.privacy_mic] {
         if !active {
             continue;
         }
-        c.fill_rounded_rect(Rect::new(dot_x, 22, 10, 10), 999.0, t.success);
-        dot_x += 16;
+        c.fill_rounded_rect(
+            Rect::new(dot_x, dot_y, sb.privacy_dot, sb.privacy_dot),
+            999.0,
+            t.success,
+        );
+        dot_x += sb.privacy_dot + scaled(6, scale);
     }
     // Carrier label beside the clock when any SIM reports an operator name
     // (AOSP puts it on the keyguard/expanded shade; the reference phone
@@ -394,9 +457,9 @@ fn status_bar_fg(c: &mut Canvas, t: &Theme, info: &StatusInfo, fg: [u8; 4]) {
         draw(
             c,
             &carrier,
-            &badge_style(fg),
+            &type_style(sb.badge, fg),
             dot_x,
-            18,
+            centered_y(bar_h, sb.badge.line_height),
             Some((w / 2 - dot_x).max(60)),
         );
     }
@@ -414,20 +477,19 @@ fn status_bar_fg(c: &mut Canvas, t: &Theme, info: &StatusInfo, fg: [u8; 4]) {
             fg
         };
         let label = format!("{pct}");
-        if let Some(px) = text::label(&label, style::label(col), None) {
-            let (bw, bh) = (px.width() as i32, px.height() as i32);
-            x -= bw;
-            c.blit(
-                &de_api::Pixels::new(de_api::Size::new(bw, bh), px.data().to_vec()),
-                Point::new(x, 14),
-            );
-        }
+        x = draw_right(
+            c,
+            &label,
+            &type_style(sb.battery_pct, col),
+            x,
+            centered_y(bar_h, sb.battery_pct.line_height),
+        );
         let g = battery_glyph(pct, info.charging, info.battery_full);
-        let r = draw(c, g, &ic(col), x - 26, 14, None);
-        x = r.x - 8;
+        // Advance by the real glyph raster width plus the existing 8 px gap.
+        x = draw_right(c, g, &ic(col), x, sb.icon_y) - 8;
     }
     // Mobile cluster (SignalClusterView), one per SIM — slot 1 leftmost.
-    x = cellular_cluster(c, info, x, fg, fg_dim);
+    x = cellular_cluster(c, info, x, &sb, fg, fg_dim);
     let wifi_g = match info.wifi_strength {
         Some(0..=25) => "\u{e4ca}",  // wifi_1_bar
         Some(26..=55) => "\u{e4d9}", // wifi_2_bar
@@ -446,8 +508,10 @@ fn status_bar_fg(c: &mut Canvas, t: &Theme, info: &StatusInfo, fg: [u8; 4]) {
         if !show {
             continue;
         }
-        let r = draw(c, g, &ic(col), x - 26, 14, None);
-        x = r.x - 6;
+        // One slot per icon, pitch from StatusBarMetrics; ink centred in it.
+        let slot = Rect::new(x - sb.icon_pitch, 0, sb.icon_pitch, bar_h);
+        draw_ink_centered(c, g, &ic(col), slot);
+        x -= sb.icon_pitch;
     }
 }
 
@@ -584,10 +648,11 @@ mod tests {
         assert_eq!(content_w(Size::new(1080, 2400)), 1032);
     }
 
-    /// Render just the 56 px bar over `t.bg`.
+    /// Render just the status bar over `t.bg`.
     fn bar_pixels(info: &StatusInfo) -> de_api::Pixels {
         let t = &de_design::tokens::DEFAULT;
-        let mut c = Canvas::filled(Size::new(720, STATUS_H), t.bg);
+        let size = Size::new(720, 1600);
+        let mut c = Canvas::filled(Size::new(720, status_height(size)), t.bg);
         status_bar(&mut c, t, info);
         c.into_pixels()
     }
@@ -689,14 +754,27 @@ mod tests {
         );
 
         // The number and glyph must share the danger colour.
-        let label = text::label("5", style::label(t.danger), None).expect("label raster");
+        let sb = status_bar_metrics(Size::new(720, 1600));
+        let label = text::label("5", type_style(sb.battery_pct, t.danger), None).expect("label");
         let label_rect = Rect::new(
             720 - MARGIN - label.width() as i32,
-            14,
+            centered_y(sb.height, sb.battery_pct.line_height),
             label.width() as i32,
             label.height() as i32,
         );
-        let glyph_rect = Rect::new(label_rect.x - 26, 14, 22, 22);
+        let glyph_w = text::label(
+            "\u{ebdc}",
+            text::LabelStyle::icon(sb.icon_px, t.danger),
+            None,
+        )
+        .expect("glyph")
+        .width() as i32;
+        let glyph_rect = Rect::new(
+            label_rect.x - glyph_w,
+            sb.icon_y,
+            glyph_w,
+            sb.height - sb.icon_y,
+        );
         assert!(
             danger_in(&low_px, label_rect, t.danger) > 0,
             "5% label should be danger-coloured"
@@ -796,5 +874,57 @@ mod tests {
         assert_eq!(info.cellular[0].carrier, "AIS");
         assert_eq!(info.ringer, RingerMode::Vibrate);
         assert!(info.alarm);
+    }
+
+    #[test]
+    fn status_height_matches_metrics_at_reference_and_seam_sizes() {
+        for (size, ff, expected) in [
+            (Size::new(720, 1600), FormFactor::Handset, 56),
+            (Size::new(1080, 2400), FormFactor::Tablet, 84),
+        ] {
+            assert_eq!(status_height(size), expected, "{size:?}");
+            assert_eq!(
+                status_height(size),
+                Metrics::for_display(size, ff).status_bar,
+                "chrome bar must match the reserved Metrics status bar at {size:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_bar_paints_inside_its_bar_at_both_sizes() {
+        let t = &de_design::tokens::DEFAULT;
+        let full = StatusInfo {
+            clock: "09:41".into(),
+            battery_pct: Some(48),
+            charging: false,
+            battery_full: false,
+            wifi: Some(true),
+            wifi_strength: Some(20),
+            cellular: vec![sim("AIS"), sim("TRUE-H")],
+            ringer: RingerMode::Vibrate,
+            alarm: true,
+            bluetooth: true,
+            dnd: true,
+            privacy_cam: true,
+            privacy_mic: true,
+            ..StatusInfo::default()
+        };
+        for size in [Size::new(720, 1600), Size::new(1080, 2400)] {
+            let h = status_height(size);
+            let mut c = Canvas::filled(Size::new(size.w, h), t.bg);
+            status_bar(&mut c, t, &full);
+            let px = c.into_pixels();
+            let row_is_bg = |y: i32| {
+                px.data
+                    .chunks_exact(4)
+                    .skip((y * px.size.w) as usize)
+                    .take(px.size.w as usize)
+                    .all(|p| p.iter().eq(t.bg.iter()))
+            };
+            assert!(row_is_bg(0), "ink above the bar at {size:?}");
+            assert!(row_is_bg(h - 1), "ink below the bar at {size:?}");
+            assert!(ink(&px, t.bg) > 0, "empty bar at {size:?}");
+        }
     }
 }

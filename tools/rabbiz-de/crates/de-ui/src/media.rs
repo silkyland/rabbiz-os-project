@@ -39,7 +39,7 @@ pub struct PillModel<'a> {
 pub fn pill_rect(output: Size, width: i32) -> Rect {
     Rect::new(
         (output.w - width) / 2,
-        (tokens::STATUS_BAR_HEIGHT - PILL_H) / 2,
+        (chrome::status_height(output) - PILL_H) / 2,
         width,
         PILL_H,
     )
@@ -464,9 +464,14 @@ mod tests {
 
     #[test]
     fn pill_is_centred_in_status_band() {
-        let r = pill_rect(OUT, 300);
-        assert_eq!(r.x * 2 + r.w, OUT.w);
-        assert_eq!(r.y * 2 + r.h, tokens::STATUS_BAR_HEIGHT);
+        for (out, expected_inset) in [(OUT, 56), (Size::new(1080, 2400), 84)] {
+            let inset = chrome::status_height(out);
+            assert_eq!(inset, expected_inset, "{out:?}");
+            let r = pill_rect(out, 300);
+            assert_eq!(r.x * 2 + r.w, out.w);
+            assert_eq!(r.y * 2 + r.h, inset, "pill centred in band at {out:?}");
+            assert_eq!(r.y, (expected_inset - PILL_H) / 2, "{out:?}");
+        }
     }
 
     #[test]

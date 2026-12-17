@@ -19,7 +19,7 @@ const SECTION_GAP: i32 = 12;
 pub fn search_rect(size: Size) -> Rect {
     Rect::new(
         chrome::MARGIN,
-        chrome::STATUS_H + 16,
+        chrome::status_height(size) + 16,
         chrome::content_w(size),
         98,
     )

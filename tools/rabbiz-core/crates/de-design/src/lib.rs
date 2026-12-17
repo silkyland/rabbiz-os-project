@@ -7,6 +7,7 @@
 
 pub mod metrics;
 pub mod motion;
+pub mod status_bar;
 pub mod theme;
 pub mod tokens;
 pub mod type_scale;

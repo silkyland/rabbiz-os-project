@@ -47,6 +47,13 @@ pub const MICRO: TypeStyle = TypeStyle {
     tracking_em: 0.08,
     ..st(18.0, 24.0, 600)
 };
+/// Status-bar clock and battery percentage: 14 sp at the 1.75 px/dp reference
+/// (24.5/30). AOSP asks for weight 500; the bundled faces are 400/600 only,
+/// so this uses 600.
+pub const STATUS_CLOCK: TypeStyle = st(24.5, 30.0, 600);
+/// Status-bar SIM slot digit and 4G+/VoLTE badge: 11 sp at the reference
+/// (19.25/24), weight 600 for the same bundled-face reason as the clock.
+pub const STATUS_BADGE: TypeStyle = st(19.25, 24.0, 600);
 
 impl TypeStyle {
     /// Same metrics, different size/weight (e.g. P1 lock clock 120/130 w300).
