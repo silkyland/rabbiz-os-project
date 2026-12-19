@@ -9,6 +9,7 @@
 
 use de_api::{Pixels, Point, Rect, Size};
 use de_design::tokens::{self, Theme};
+use de_design::type_scale::TITLE;
 use de_paint::{text, Canvas};
 
 use crate::chrome::{self, style, IconEntry, StatusInfo};
@@ -459,13 +460,7 @@ pub fn render_with_hidden(
         None,
     );
     if !m.date.is_empty() {
-        let date_style = text::LabelStyle {
-            size: 30.0,
-            line_height: 38.0,
-            weight: 600,
-            color: on_wp_sub,
-            ..text::LabelStyle::default()
-        };
+        let date_style = style::from_type(TITLE.with(30.0, 38.0, 600), on_wp_sub);
         chrome::draw(&mut c, m.date, &date_style, g.date_xy.0, g.date_xy.1, None);
     }
     if !m.charging.is_empty() {
@@ -553,18 +548,14 @@ pub fn render_with_hidden(
         ),
         Rect::new(pill.x + 22, pill.y, 40, pill.h),
     );
-    chrome::draw(
-        &mut c,
-        s.get(label_key),
-        &style::body(if m.removing_app {
-            t.text_on_accent
-        } else {
-            t.text
-        }),
-        pill.x + 72,
-        pill.y + (pill.h - 28) / 2,
-        None,
-    );
+    let pill_st = style::body(if m.removing_app {
+        t.text_on_accent
+    } else {
+        t.text
+    });
+    if let Some(px) = pill_label_pixels(s.get(label_key), pill, pill_st) {
+        c.blit(&px, Point::new(pill.x + 72, pill.y + (pill.h - 28) / 2));
+    }
 
     // Page dots, tucked between the dock and the gesture bar.
     if m.page_count > 1 {
@@ -589,6 +580,22 @@ pub fn render_with_hidden(
     }
     chrome::nav_pill(&mut c, t);
     c.into_pixels()
+}
+
+/// Draw the pill label within the fixed pill width: natural render when it
+/// fits (byte-identical at font scale 1.0), ellipsized only when the scaled
+/// text would cross the 8 px right padding.
+fn pill_label_pixels(label: &str, pill: Rect, st: text::LabelStyle) -> Option<de_api::Pixels> {
+    let x = pill.x + 72;
+    let avail = (pill.right() - 8 - x).max(1);
+    let px = match text::label(label, st, None) {
+        Some(natural) if natural.width() as i32 <= avail => natural,
+        _ => text::label_fitted(label, st, avail)?,
+    };
+    Some(de_api::Pixels::new(
+        Size::new(px.width() as i32, px.height() as i32),
+        px.data().to_vec(),
+    ))
 }
 
 /// The drop pocket under the finger during a rearrange drag: a faint tile
@@ -929,19 +936,60 @@ mod tests {
 
     #[test]
     fn drawer_pill_label_fits_both_locales_and_orientations() {
-        for locale in [crate::i18n::Locale::En, crate::i18n::Locale::Th] {
-            let s = Strings::load(locale);
-            let label = s.get("drawer.title");
-            let px = text::label(label, style::body([0, 0, 0, 255]), None).expect("label raster");
-            for size in [Size::new(720, 1600), Size::new(1600, 720)] {
-                let pill = drawer_pill(size);
-                let right = pill.x + 72 + px.width() as i32;
-                assert!(
-                    right <= pill.right() - 12,
-                    "{locale:?} {size:?}: label ends at {right}, pill ends at {} (text {label:?})",
-                    pill.right()
-                );
-            }
+        for font_scale in [1.0, 1.30] {
+            chrome::text::with_test_font_scale(font_scale, || {
+                for locale in [crate::i18n::Locale::En, crate::i18n::Locale::Th] {
+                    let s = Strings::load(locale);
+                    let label = s.get("drawer.title");
+                    let st = style::body([0, 0, 0, 255]);
+                    assert!(
+                        (st.size - 26.0 * font_scale).abs() < 1e-4,
+                        "drawer label style must follow font scale {font_scale}"
+                    );
+                    for size in [Size::new(720, 1600), Size::new(1600, 720)] {
+                        let pill = drawer_pill(size);
+                        let y = pill.y + (pill.h - 28) / 2;
+                        let px = pill_label_pixels(label, pill, st).expect("label raster");
+                        let ink = {
+                            let (mut x0, mut y0, mut x1, mut y1) =
+                                (px.size.w, px.size.h, -1, -1);
+                            for yy in 0..px.size.h {
+                                for xx in 0..px.size.w {
+                                    if px.data[((yy * px.size.w + xx) * 4 + 3) as usize] > 8 {
+                                        x0 = x0.min(xx);
+                                        y0 = y0.min(yy);
+                                        x1 = x1.max(xx + 1);
+                                        y1 = y1.max(yy + 1);
+                                    }
+                                }
+                            }
+                            assert!(x1 >= 0, "label painted no ink");
+                            (x0, y0, x1, y1)
+                        };
+                        let right = pill.x + 72 + ink.2;
+                        let bottom = y + ink.3;
+                        let margin = if font_scale > 1.0 { 8 } else { 12 };
+                        assert!(
+                            right <= pill.right() - margin,
+                            "{locale:?} {size:?} @ {font_scale}: ink ends at {right}, pill ends at {} (text {label:?})",
+                            pill.right()
+                        );
+                        assert!(
+                            pill.x + 72 + ink.0 >= pill.x + 72,
+                            "{locale:?} {size:?} @ {font_scale}: ink left escapes"
+                        );
+                        assert!(
+                            bottom <= pill.bottom() - 8,
+                            "{locale:?} {size:?} @ {font_scale}: ink bottom {bottom} below pill {}",
+                            pill.bottom()
+                        );
+                        assert!(
+                            px.size.w > 0 && px.size.h > 0,
+                            "{locale:?} {size:?} @ {font_scale}: empty label"
+                        );
+                    }
+                }
+            });
         }
     }
 

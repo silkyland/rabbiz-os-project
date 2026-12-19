@@ -27,6 +27,27 @@ pub const DEFAULT_HOME_ORDER: &[&str] = &[
     crate::identity::SETTINGS,
 ];
 
+/// Supported `Prefs::font_scale` presets (Android 12/13 range).
+pub const FONT_SCALES: [f32; 4] = [0.85, 1.0, 1.15, 1.30];
+/// Lowest accepted font scale.
+pub const MIN_FONT_SCALE: f32 = 0.85;
+/// Highest accepted font scale (v1 cap: 56 px bar and taskbar labels break first).
+pub const MAX_FONT_SCALE: f32 = 1.30;
+
+/// Clamp a font scale into the supported range; non-finite falls back to 1.0.
+#[must_use]
+pub fn clamp_font_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(MIN_FONT_SCALE, MAX_FONT_SCALE)
+    } else {
+        1.0
+    }
+}
+
+fn default_font_scale() -> f32 {
+    1.0
+}
+
 /// Supported `Prefs::lock_method` values (`docs/DE-KEYGUARD-AUTH.md` §3).
 pub const VALID_LOCK_METHODS: &[&str] = &["swipe", "pin", "passphrase", "biometric"];
 /// Supported `Prefs::lockscreen_notifications` values (`docs/DE-NOTIFICATIONS-SERVICES.md` §2.4).
@@ -111,7 +132,7 @@ fn default_lockscreen_notifications() -> String {
 ///
 /// Unknown keys in the file are ignored on read and dropped on write — the
 /// file is ours, so a dropped key is a bug worth seeing loudly in the diff.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 #[expect(
     clippy::struct_excessive_bools,
@@ -177,6 +198,10 @@ pub struct Prefs {
     /// Orientation held while auto-rotate is off (`Orientation::name`).
     #[serde(rename = "deRotationLock")]
     pub rotation_lock: String,
+    /// Shell text scale (`deFontScale`): 0.85 / 1.0 / 1.15 / 1.30, default 1.0.
+    /// Clamped on read and write; changing it takes effect after a shell restart.
+    #[serde(rename = "deFontScale", default = "default_font_scale")]
+    pub font_scale: f32,
 }
 
 impl Default for Prefs {
@@ -202,6 +227,7 @@ impl Default for Prefs {
             lockscreen_notifications: default_lockscreen_notifications(),
             auto_rotate: true,
             rotation_lock: "portrait".into(),
+            font_scale: default_font_scale(),
         }
     }
 }
@@ -502,6 +528,7 @@ impl Prefs {
     #[must_use]
     pub fn to_json(&self) -> String {
         let mut prefs = self.clone();
+        prefs.font_scale = clamp_font_scale(prefs.font_scale);
         prefs.migrate_ids();
         serde_json::to_string_pretty(&prefs).unwrap_or_else(|_| "{}".into())
     }
@@ -515,6 +542,7 @@ impl Prefs {
             .unwrap_or(false);
         let mut p: Self = serde_json::from_value(value)?;
         p.home_layout_initialized = initialized;
+        p.font_scale = clamp_font_scale(p.font_scale);
         p.migrate_ids();
         Ok(p)
     }
@@ -887,5 +915,38 @@ mod keyguard_privacy_tests {
             );
             assert_eq!(prefs.lockscreen_notifications, "hide_sensitive");
         }
+    }
+
+    #[test]
+    fn font_scale_defaults_to_one_and_round_trips() {
+        assert_eq!(Prefs::default().font_scale, 1.0);
+        assert_eq!(FONT_SCALES, [0.85, 1.0, 1.15, 1.30]);
+        let mut p = Prefs::default();
+        p.font_scale = 1.15;
+        let json = p.to_json();
+        assert!(json.contains("\"deFontScale\": 1.15"), "{json}");
+        let back = Prefs::from_json(&json).expect("from_json");
+        assert_eq!(back.font_scale, 1.15);
+        assert_eq!(back, p);
+    }
+
+    #[test]
+    fn font_scale_is_clamped_on_load_and_write() {
+        let low = Prefs::from_json(r#"{"deFontScale":0.5}"#).expect("low");
+        assert_eq!(low.font_scale, 0.85);
+        let high = Prefs::from_json(r#"{"deFontScale":3.0}"#).expect("high");
+        assert_eq!(high.font_scale, 1.30);
+        let missing = Prefs::from_json("{}").expect("missing");
+        assert_eq!(missing.font_scale, 1.0);
+        assert_eq!(clamp_font_scale(f32::NAN), 1.0);
+        let mut p = Prefs::default();
+        p.font_scale = 3.0;
+        let json = p.to_json();
+        assert!(json.contains("\"deFontScale\": 1.3"), "{json}");
+        let back = Prefs::from_json(&json).expect("from_json");
+        assert_eq!(back.font_scale, 1.30);
+        p.font_scale = 0.5;
+        let json = p.to_json();
+        assert!(json.contains("\"deFontScale\": 0.85"), "{json}");
     }
 }

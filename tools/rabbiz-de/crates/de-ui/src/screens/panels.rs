@@ -6,6 +6,7 @@
 
 use de_api::{Pixels, Point, Rect, Size};
 use de_design::tokens::{self, Theme};
+use de_design::type_scale::DISPLAY;
 use de_paint::{glass, text, Canvas};
 
 use crate::chrome::{self, style};
@@ -167,14 +168,7 @@ fn frost_card(c: &mut Canvas, backdrop: Option<&Pixels>, rect: Rect, radius: f32
 }
 
 fn header(c: &mut Canvas, _t: &Theme, clock: &str, date: &str, _backdrop: Option<&Pixels>) {
-    let clock_style = text::LabelStyle {
-        size: 80.0,
-        line_height: 88.0,
-        weight: 600,
-        tnum: true,
-        color: ON_DIM,
-        ..text::LabelStyle::default()
-    };
+    let clock_style = style::from_type(DISPLAY.with(80.0, 88.0, 600).tnum(), ON_DIM);
     chrome::draw(c, clock, &clock_style, SIDE + 8, 64, Some(320));
     chrome::draw(
         c,

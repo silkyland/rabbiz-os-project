@@ -4,6 +4,7 @@
 
 use de_api::{Pixels, Point, Rect, Size};
 use de_design::tokens::Theme;
+use de_design::type_scale::{CAPTION, H2, TITLE};
 use de_paint::{text, Canvas};
 
 use crate::chrome::{self, style};
@@ -74,13 +75,7 @@ pub fn paint(canvas: &mut Canvas, rect: Rect, ink: &Ink, c: &CardContent<'_>) {
         chrome::draw_ink_centered(
             canvas,
             &initial,
-            &text::LabelStyle {
-                size: 32.0,
-                line_height: 40.0,
-                weight: 700,
-                color: ink.badge_ink,
-                ..text::LabelStyle::default()
-            },
+            &style::from_type(H2.with(32.0, 40.0, 700), ink.badge_ink),
             badge,
         );
     }
@@ -95,13 +90,7 @@ pub fn paint(canvas: &mut Canvas, rect: Rect, ink: &Ink, c: &CardContent<'_>) {
     chrome::draw(
         canvas,
         &header,
-        &text::LabelStyle {
-            size: 20.0,
-            line_height: 26.0,
-            weight: 600,
-            color: ink.meta,
-            ..text::LabelStyle::default()
-        },
+        &style::from_type(CAPTION.with(20.0, 26.0, 600), ink.meta),
         tx,
         rect.y + PAD - 4,
         Some(tw),
@@ -109,13 +98,7 @@ pub fn paint(canvas: &mut Canvas, rect: Rect, ink: &Ink, c: &CardContent<'_>) {
     let y = rect.y + 46;
     if let Some(px) = text::label_clamped(
         c.title,
-        text::LabelStyle {
-            size: 28.0,
-            line_height: 36.0,
-            weight: 600,
-            color: ink.title,
-            ..text::LabelStyle::default()
-        },
+        style::from_type(TITLE, ink.title),
         tw,
         1,
     ) {
@@ -176,5 +159,52 @@ mod tests {
         assert_ne!(a.data, b.data);
         // Nothing painted left of the rect.
         assert!(a.data[..(9 * 4)].iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn notification_text_stays_inside_the_card_at_max_font_scale() {
+        let theme = &tokens::DARK;
+        let ink = Ink::on(theme);
+        let rect = Rect::new(10, 10, 600, CONTENT_H);
+        let content = CardContent {
+            app: "Messages",
+            title: "Alice",
+            body: "Are you free for lunch? I found a new place near the station.",
+            when: "now",
+            icon: None,
+        };
+        chrome::text::with_test_font_scale(1.30, || {
+            let title = style::from_type(TITLE, ink.title);
+            assert!(
+                (title.size - 28.0 * 1.30).abs() < 1e-4,
+                "card title must follow font scale, got {}",
+                title.size
+            );
+            let body_style = style::label(ink.body);
+            assert!(
+                (body_style.size - 22.0 * 1.30).abs() < 1e-4,
+                "card body must follow font scale, got {}",
+                body_style.size
+            );
+            let mut c = Canvas::new(Size::new(640, 220));
+            paint(&mut c, rect, &ink, &content);
+            let px = c.into_pixels();
+            let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+            for y in 0..px.size.h {
+                for x in 0..px.size.w {
+                    if px.data[((y * px.size.w + x) * 4 + 3) as usize] > 8 {
+                        x0 = x0.min(x);
+                        y0 = y0.min(y);
+                        x1 = x1.max(x);
+                        y1 = y1.max(y);
+                    }
+                }
+            }
+            assert!(x1 >= x0 && y1 >= y0, "card painted nothing");
+            assert!(
+                x0 >= rect.x && x1 < rect.right() && y0 >= rect.y && y1 < rect.bottom(),
+                "ink box {x0},{y0}..{x1},{y1} escapes card {rect:?}"
+            );
+        });
     }
 }

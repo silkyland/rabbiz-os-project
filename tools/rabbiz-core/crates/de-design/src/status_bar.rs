@@ -62,13 +62,17 @@ pub struct StatusBarMetrics {
 }
 
 impl StatusBarMetrics {
+    /// Build status-bar metrics for `m` with the user's `font_scale`. Only
+    /// clock/badge text styles grow; bar height, icon glyphs, signal bars and
+    /// gaps stay on the layout scale.
     #[must_use]
-    pub fn for_metrics(m: Metrics) -> Self {
+    pub fn for_metrics(m: Metrics, font_scale: f32) -> Self {
         let s = m.scale;
+        let text_scale = m.text_scale(font_scale);
         let icon_px = ICON_DP * REF_PX_PER_DP * s;
         let height = m.status_bar;
-        let clock = scaled_type(STATUS_CLOCK, s);
-        let badge = scaled_type(STATUS_BADGE, s);
+        let clock = scaled_type(STATUS_CLOCK, text_scale);
+        let badge = scaled_type(STATUS_BADGE, text_scale);
         Self {
             height,
             scale: s,
@@ -109,17 +113,17 @@ mod tests {
     use de_api::Size;
 
     fn reference() -> StatusBarMetrics {
-        StatusBarMetrics::for_metrics(Metrics::for_display(
-            Size::new(720, 1600),
-            FormFactor::Handset,
-        ))
+        StatusBarMetrics::for_metrics(
+            Metrics::for_display(Size::new(720, 1600), FormFactor::Handset),
+            1.0,
+        )
     }
 
     fn seam() -> StatusBarMetrics {
-        StatusBarMetrics::for_metrics(Metrics::for_display(
-            Size::new(1080, 2400),
-            FormFactor::Tablet,
-        ))
+        StatusBarMetrics::for_metrics(
+            Metrics::for_display(Size::new(1080, 2400), FormFactor::Tablet),
+            1.0,
+        )
     }
 
     #[test]
@@ -151,5 +155,22 @@ mod tests {
         assert_eq!((r.signal_bar_w, s.signal_bar_w), (5, 8));
         assert_eq!((r.signal_bar_pitch, s.signal_bar_pitch), (7, 11));
         assert_eq!((r.signal_baseline, s.signal_baseline), (40, 60));
+    }
+
+    #[test]
+    fn font_scale_grows_text_only() {
+        let m = Metrics::for_display(Size::new(720, 1600), FormFactor::Handset);
+        let base = StatusBarMetrics::for_metrics(m, 1.0);
+        let big = StatusBarMetrics::for_metrics(m, 1.30);
+        assert_eq!(big.height, base.height);
+        assert_eq!(big.icon_px, base.icon_px);
+        assert_eq!(big.icon_pitch, base.icon_pitch);
+        assert_eq!(big.signal_bars, base.signal_bars);
+        assert_eq!(big.privacy_dot, base.privacy_dot);
+        assert!((big.clock.size - base.clock.size * 1.30).abs() < 1e-4);
+        assert!((big.clock.line_height - base.clock.line_height * 1.30).abs() < 1e-4);
+        assert!((big.sim_digit.size - base.sim_digit.size * 1.30).abs() < 1e-4);
+        assert_eq!(big.clock.weight, base.clock.weight);
+        assert_eq!(big.clock.tnum, base.clock.tnum);
     }
 }

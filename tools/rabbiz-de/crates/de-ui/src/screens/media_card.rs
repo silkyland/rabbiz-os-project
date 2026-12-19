@@ -7,6 +7,7 @@
 
 use de_api::{Pixels, Point, Rect};
 use de_design::tokens::{self, Theme};
+use de_design::type_scale::H2;
 use de_paint::{text, Canvas};
 
 use crate::chrome::{self, style};
@@ -109,13 +110,7 @@ pub fn render_card_contents(
             l.art.y,
             Some(l.text_w),
         );
-        let title_style = text::LabelStyle {
-            size: 32.0,
-            line_height: 40.0,
-            weight: 600,
-            color: INK,
-            ..text::LabelStyle::default()
-        };
+        let title_style = style::from_type(H2, INK);
         if let Some(px) = text::label_clamped(m.title, title_style, l.text_w, 1) {
             let h = px.height() as i32;
             canvas.blit(

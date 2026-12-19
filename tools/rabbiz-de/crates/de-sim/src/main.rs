@@ -2,7 +2,7 @@
 //!
 //! Usage:
 //!   de-sim --scene <name|all> [--out file.png | --out-dir dir]
-//!          [--size `WxH`] [--window] [--render-ms]
+//!          [--size `WxH`] [--font-scale f32] [--window] [--render-ms]
 //!   de-sim --bless --golden-dir <dir>   (update goldens; usually via `de_golden.sh`)
 //!
 //! Scenes: `brand` (P0 boot frame). `all` expands to every registered scene.
@@ -445,6 +445,7 @@ struct Args {
     golden_dir: Option<PathBuf>,
     size: Size,
     locale: String,
+    font_scale: f32,
     window: bool,
     render_ms: bool,
     bless: bool,
@@ -459,6 +460,7 @@ fn parse_args() -> Result<Args, String> {
         golden_dir: None,
         size: DEFAULT_SIZE,
         locale: "en".to_string(),
+        font_scale: 1.0,
         window: false,
         render_ms: false,
         bless: false,
@@ -484,6 +486,13 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--locale" => a.locale = it.next().ok_or("--locale needs a value")?,
+            "--font-scale" => {
+                a.font_scale = it
+                    .next()
+                    .ok_or("--font-scale needs a value")?
+                    .parse()
+                    .map_err(|_| "--font-scale f32")?;
+            }
             "--window" => a.window = true,
             "--render-ms" => a.render_ms = true,
             "--bless" => a.bless = true,
@@ -491,7 +500,8 @@ fn parse_args() -> Result<Args, String> {
             "--help" | "-h" => {
                 println!(
                     "de-sim --scene <name|all> [--out file.png|--out-dir dir] \
-                     [--size WxH] [--window] [--render-ms] [--bless --golden-dir dir]"
+                     [--size WxH] [--font-scale f32] [--window] [--render-ms] \
+                     [--bless --golden-dir dir]"
                 );
                 std::process::exit(0);
             }
@@ -522,6 +532,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+
+    // Resolve the shell's text scale before the first projection. The flag
+    // defaults to 1.0 so golden runs are deterministic; pass e.g. 1.30 to
+    // render review frames at the top of the range.
+    std::env::set_var(de_ui::chrome::text::FONT_SCALE_ENV, args.font_scale.to_string());
 
     let scenes = match scenes_for(&args.scene) {
         Ok(s) => s,

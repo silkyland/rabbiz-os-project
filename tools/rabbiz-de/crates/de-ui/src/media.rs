@@ -2,9 +2,10 @@
 
 use de_api::{Pixels, Point, Rect, Size};
 use de_design::tokens::{self, Theme};
+use de_design::type_scale::{CAPTION, TITLE};
 use de_paint::{text, Canvas};
 
-use crate::chrome;
+use crate::chrome::{self, style};
 
 /// Capsule height inside the 56 px status band.
 pub const PILL_H: i32 = 36;
@@ -234,13 +235,7 @@ fn draw_card_title(c: &mut Canvas, r: Rect, m: &CardModel<'_>) {
     let tx = CARD_INSET + CARD_ART + 16;
     let tw = (r.w - tx - CARD_INSET).max(1);
     let header_y = CARD_INSET + if m.artist.is_empty() { 16 } else { 2 };
-    let title_style = text::LabelStyle {
-        size: 26.0,
-        line_height: 32.0,
-        weight: 600,
-        color: INK,
-        ..text::LabelStyle::default()
-    };
+    let title_style = style::from_type(TITLE.with(26.0, 32.0, 600), INK);
     if let Some(px) = text::label_clamped(m.title, title_style, tw, 1) {
         let h = px.height() as i32;
         c.blit(
@@ -314,24 +309,11 @@ fn draw_card_transport(c: &mut Canvas, theme: &Theme, r: Rect, m: &CardModel<'_>
 }
 
 fn style_artist() -> text::LabelStyle {
-    text::LabelStyle {
-        size: 20.0,
-        line_height: 24.0,
-        weight: 400,
-        color: INK_DIM,
-        ..text::LabelStyle::default()
-    }
+    style::from_type(CAPTION.with(20.0, 24.0, 400), INK_DIM)
 }
 
 fn style_time() -> text::LabelStyle {
-    text::LabelStyle {
-        size: 15.0,
-        line_height: 18.0,
-        weight: 500,
-        tnum: true,
-        color: INK_DIM,
-        ..text::LabelStyle::default()
-    }
+    style::from_type(CAPTION.with(15.0, 18.0, 500).tnum(), INK_DIM)
 }
 
 /// Render the pill at time `t_ms` (drives the equalizer). Fixed [`PILL_W`]

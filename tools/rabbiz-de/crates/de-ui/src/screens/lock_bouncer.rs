@@ -11,6 +11,7 @@
 
 use de_api::{Pixels, Point, Rect, Size};
 use de_design::tokens::{self, Theme};
+use de_design::type_scale::H1;
 use de_paint::{text, Canvas};
 
 use crate::chrome::{self, style};
@@ -219,18 +220,12 @@ pub fn render(size: Size, theme: &Theme, m: &BouncerModel, strings: &Strings) ->
 
     // 3×4 numeric keypad.
     let locked_out = m.cooldown_secs.is_some() || m.checking;
-    let digit_style = text::LabelStyle {
-        size: 40.0,
-        line_height: 44.0,
-        weight: 400,
-        tnum: true,
-        color: if locked_out {
-            [0xFF, 0xF8, 0xF0, 0x55]
-        } else {
-            [0xFF, 0xF8, 0xF0, 0xFF]
-        },
-        ..text::LabelStyle::default()
+    let digit_color = if locked_out {
+        [0xFF, 0xF8, 0xF0, 0x55]
+    } else {
+        [0xFF, 0xF8, 0xF0, 0xFF]
     };
+    let digit_style = style::from_type(H1.with(40.0, 44.0, 400).tnum(), digit_color);
     let icon_fg = if locked_out {
         [0xFF, 0xF8, 0xF0, 0x55]
     } else {

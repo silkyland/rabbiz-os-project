@@ -3,9 +3,10 @@
 
 use de_api::{Pixels, Point, Rect, Size};
 use de_design::tokens::Theme;
-use de_paint::{text::LabelStyle, Canvas};
+use de_design::type_scale::CAPTION;
+use de_paint::Canvas;
 
-use crate::chrome;
+use crate::chrome::{self, style};
 
 /// Height of the Desktop Mode bottom taskbar in logical px.
 pub const TASKBAR_H: i32 = 48;
@@ -130,12 +131,7 @@ pub fn render(size: Size, theme: &Theme, model: &TaskbarModel<'_>) -> Pixels {
     chrome::draw_ink_centered(
         &mut c,
         "⊞",
-        &LabelStyle {
-            size: 18.0,
-            line_height: 22.0,
-            color: l_ink,
-            ..LabelStyle::default()
-        },
+        &style::from_type(CAPTION.with(18.0, 22.0, 400), l_ink),
         lr,
     );
 
@@ -163,12 +159,7 @@ pub fn render(size: Size, theme: &Theme, model: &TaskbarModel<'_>) -> Pixels {
         chrome::draw(
             &mut c,
             app.label,
-            &LabelStyle {
-                size: 13.0,
-                line_height: 17.0,
-                color: ink,
-                ..LabelStyle::default()
-            },
+            &style::from_type(CAPTION.with(13.0, 17.0, 400), ink),
             local.x + 10,
             local.y + 9,
             Some(local.w - 20),
@@ -191,12 +182,7 @@ pub fn render(size: Size, theme: &Theme, model: &TaskbarModel<'_>) -> Pixels {
     chrome::draw_ink_centered(
         &mut c,
         &tray_label,
-        &LabelStyle {
-            size: 13.0,
-            line_height: 17.0,
-            color: theme.text2,
-            ..LabelStyle::default()
-        },
+        &style::from_type(CAPTION.with(13.0, 17.0, 400), theme.text2),
         tr,
     );
 
@@ -211,12 +197,7 @@ pub fn render(size: Size, theme: &Theme, model: &TaskbarModel<'_>) -> Pixels {
     chrome::draw_ink_centered(
         &mut c,
         model.clock,
-        &LabelStyle {
-            size: 13.0,
-            line_height: 17.0,
-            color: theme.text,
-            ..LabelStyle::default()
-        },
+        &style::from_type(CAPTION.with(13.0, 17.0, 400), theme.text),
         qr,
     );
 
@@ -227,6 +208,7 @@ pub fn render(size: Size, theme: &Theme, model: &TaskbarModel<'_>) -> Pixels {
 mod tests {
     use super::*;
     use de_design::tokens::DARK;
+    use de_paint::text;
 
     #[test]
     fn hit_tests_launcher_windows_tray_and_qs() {
@@ -275,5 +257,65 @@ mod tests {
         );
         assert_eq!(px.size, Size::new(1600, TASKBAR_H));
         assert!(px.data.iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn taskbar_window_label_fits_its_pill_at_max_font_scale() {
+        let size = Size::new(1600, 720);
+        let apps = [
+            TaskbarApp {
+                label: "Settings",
+                focused: true,
+                minimized: false,
+            },
+            TaskbarApp {
+                label: "Files",
+                focused: false,
+                minimized: false,
+            },
+        ];
+        chrome::text::with_test_font_scale(1.30, || {
+            let st = style::from_type(CAPTION.with(13.0, 17.0, 400), [255; 4]);
+            assert!(
+                (st.size - 13.0 * 1.30).abs() < 1e-4,
+                "taskbar label must follow font scale, got {}",
+                st.size
+            );
+            let pills = window_rects(size, apps.len());
+            assert_eq!(pills.len(), 2);
+            for (app, pill) in apps.iter().zip(&pills) {
+                let max_w = pill.w - 20;
+                let px = text::label(app.label, st, Some(max_w)).expect("label raster");
+                assert!(
+                    px.width() as i32 <= max_w,
+                    "{}: label width {} exceeds pill text width {max_w}",
+                    app.label,
+                    px.width()
+                );
+                let y = 9;
+                let (_, ink_top, _, ink_bottom) =
+                    text::ink_bounds(&px).expect("label ink bounds");
+                assert!(
+                    ink_top >= 0 && y + ink_bottom <= pill.h,
+                    "{}: ink rows {}..{} outside pill height {}",
+                    app.label,
+                    y + ink_top,
+                    y + ink_bottom,
+                    pill.h
+                );
+            }
+            let px = render(
+                size,
+                &DARK,
+                &TaskbarModel {
+                    apps: &apps,
+                    tray_count: 1,
+                    clock: "16:30",
+                    launcher_open: false,
+                    hovered: None,
+                },
+            );
+            assert_eq!(px.size, Size::new(1600, TASKBAR_H));
+        });
     }
 }

@@ -2,9 +2,10 @@
 
 use de_api::{Pixels, Point, Rect, Size};
 use de_design::tokens::Theme;
-use de_paint::{text::LabelStyle, Canvas};
+use de_design::type_scale::CAPTION;
+use de_paint::Canvas;
 
-use crate::chrome;
+use crate::chrome::{self, style};
 
 /// Height of the compositor-drawn window titlebar in logical px.
 pub const TITLEBAR_H: i32 = 36;
@@ -141,12 +142,7 @@ pub fn render_titlebar(width: i32, theme: &Theme, model: &WindowChromeModel<'_>)
     } else {
         theme.text2
     };
-    let title_style = LabelStyle {
-        size: 14.0,
-        line_height: 18.0,
-        color: ink,
-        ..LabelStyle::default()
-    };
+    let title_style = style::from_type(CAPTION.with(14.0, 18.0, 400), ink);
     chrome::draw(&mut c, label, &title_style, 14, 9, Some(title_w));
 
     let [min_r, max_r, close_r] = button_rects(rect);
@@ -164,12 +160,7 @@ pub fn render_titlebar(width: i32, theme: &Theme, model: &WindowChromeModel<'_>)
         } else {
             ink
         };
-        let btn_style = LabelStyle {
-            size: 14.0,
-            line_height: 18.0,
-            color: btn_ink,
-            ..LabelStyle::default()
-        };
+        let btn_style = style::from_type(CAPTION.with(14.0, 18.0, 400), btn_ink);
         chrome::draw_ink_centered(c, glyph, &btn_style, r);
     };
 

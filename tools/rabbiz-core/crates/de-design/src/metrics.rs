@@ -75,6 +75,13 @@ impl Metrics {
         value * self.scale
     }
 
+    /// Effective factor for text sizes and line heights: the reference
+    /// metrics scale composed with the user's font-scale preference.
+    #[must_use]
+    pub fn text_scale(self, font_scale: f32) -> f32 {
+        self.scale * font_scale
+    }
+
     /// Convert a dp value to device pixels at this display's density.
     #[must_use]
     pub fn dp(self, value: f32) -> i32 {

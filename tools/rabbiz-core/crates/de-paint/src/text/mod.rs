@@ -180,6 +180,20 @@ pub fn measure(font_system: &mut cosmic_text::FontSystem, text: &str, style: Lab
     layout::measure_text(font_system, text, &style)
 }
 
+/// Rasterize a single line of `text` at `style`, shortening with "…" when it
+/// would exceed `max_width`. Unlike clamped word wrapping this measures
+/// unbroken scripts (e.g. Thai) correctly and never grows past one line.
+#[must_use]
+pub fn label_fitted(text: &str, style: LabelStyle, max_width: i32) -> Option<Pixmap> {
+    if text.is_empty() || max_width <= 0 {
+        return None;
+    }
+    let mut fs = font_system().lock().ok()?;
+    let fitted = layout::ellipsize(&mut fs, text, &style, max_width as f32);
+    let shaped = shape::Shaped::shape(&mut fs, &fitted, &style, None, TextWrap::None);
+    shaped.rasterize(&mut fs, style.color)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,5 +232,32 @@ mod tests {
         assert!(px.width() >= 20);
         let ink = px.data().chunks(4).filter(|c| c[3] > 10).count();
         assert!(ink > 20, "icon glyph rasterized with no ink");
+    }
+
+    #[test]
+    fn label_fitted_ellipsizes_long_and_unbroken_text() {
+        let style = LabelStyle {
+            size: 33.8,
+            line_height: 44.2,
+            ..LabelStyle::default()
+        };
+        for text in [
+            "All apps and more that does not fit the pill",
+            "แอปทั้งหมดที่มีชื่อยาวเกินกว่าพื้นที่",
+        ] {
+            let wide = label(text, style, None).expect("full raster");
+            assert!(wide.width() > 120);
+            let fitted = label_fitted(text, style, 120).expect("fitted raster");
+            assert!(
+                fitted.width() <= 120,
+                "{text:?}: fitted width {} exceeds 120",
+                fitted.width()
+            );
+            assert!(fitted.height() < wide.height() + 40);
+        }
+        // Short text is unchanged by fitting.
+        let short = label("Alice", style, None).expect("short");
+        let same = label_fitted("Alice", style, 400).expect("short fitted");
+        assert_eq!(short.data(), same.data());
     }
 }

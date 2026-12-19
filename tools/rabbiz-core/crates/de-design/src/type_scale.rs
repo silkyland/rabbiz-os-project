@@ -72,6 +72,18 @@ impl TypeStyle {
     pub const fn tnum(self) -> Self {
         Self { tnum: true, ..self }
     }
+
+    /// Apply a font-scale factor to size and line height only; weight,
+    /// tracking and `tnum` stay untouched (M3 text resizing). `1.0` is the
+    /// identity.
+    #[must_use]
+    pub fn scaled(self, font_scale: f32) -> Self {
+        Self {
+            size: self.size * font_scale,
+            line_height: self.line_height * font_scale,
+            ..self
+        }
+    }
 }
 
 /// Scale factor for the tablet seam (all tokens x1.5 at 1080x2400).
@@ -90,5 +102,27 @@ mod tests {
         assert!((MICRO.tracking_em - 0.08).abs() < 1e-6);
         assert!(!MICRO.tnum);
         assert!(DISPLAY.tnum().tnum);
+    }
+
+    #[test]
+    fn scaled_multiplies_size_and_line_height_only() {
+        let scaled = MICRO.tnum().scaled(1.30);
+        assert!((scaled.size - MICRO.size * 1.30).abs() < 1e-4);
+        assert!((scaled.line_height - MICRO.line_height * 1.30).abs() < 1e-4);
+        assert_eq!(scaled.weight, MICRO.weight);
+        assert!((scaled.tracking_em - MICRO.tracking_em).abs() < 1e-6);
+        assert!(scaled.tnum);
+    }
+
+    #[test]
+    fn scaled_one_is_identity() {
+        for token in [DISPLAY, H1, H2, TITLE, BODY, LABEL, CAPTION, MICRO, STATUS_CLOCK, STATUS_BADGE] {
+            let same = token.scaled(1.0);
+            assert_eq!(same.size, token.size);
+            assert_eq!(same.line_height, token.line_height);
+            assert_eq!(same.weight, token.weight);
+            assert_eq!(same.tracking_em, token.tracking_em);
+            assert_eq!(same.tnum, token.tnum);
+        }
     }
 }

@@ -4,6 +4,7 @@
 
 pub mod menu;
 pub mod nav_bar;
+pub mod text;
 
 use de_api::{Point, Rect, Size};
 use de_design::metrics::Metrics;
@@ -11,7 +12,7 @@ use de_design::motion::FormFactor;
 use de_design::status_bar::StatusBarMetrics;
 use de_design::tokens::{self, Theme};
 use de_design::type_scale::TypeStyle;
-use de_paint::{text, Canvas};
+use de_paint::{text as paint_text, Canvas};
 
 /// Reference form factor for shell sizing at `size`: the same handset/tablet
 /// split used by the golden harness (shortest side 900 px).
@@ -36,8 +37,9 @@ pub fn status_height(size: Size) -> i32 {
 }
 
 /// Status-bar sizing from AOSP SystemUI numbers (see `de-design::status_bar`).
+/// Text styles also follow the resolved font scale; layout stays fixed.
 fn status_bar_metrics(size: Size) -> StatusBarMetrics {
-    StatusBarMetrics::for_metrics(shell_metrics(size))
+    StatusBarMetrics::for_metrics(shell_metrics(size), crate::chrome::text::font_scale())
 }
 
 /// Nav pill area (gesture bar 32 px).
@@ -91,55 +93,44 @@ pub mod touch {
     }
 }
 
-/// Label style helpers bound to the type scale.
+/// Label style helpers bound to the type-scale ladder and the resolved shell
+/// font scale. Layout pixels stay fixed; only size and line height grow.
 pub mod style {
+    use de_design::type_scale::{TypeStyle, BODY, CAPTION, DISPLAY, H2, LABEL};
     use de_paint::text::LabelStyle;
+
+    /// Scale a ladder token by the shell font scale and colour it. Screens use
+    /// this for one-off styles so every text stays on the same helper.
+    #[must_use]
+    pub fn from_type(ts: TypeStyle, color: [u8; 4]) -> LabelStyle {
+        let scaled = crate::chrome::text::scale_type(ts, 1.0, crate::chrome::text::font_scale());
+        LabelStyle::from_type(scaled, color)
+    }
 
     #[must_use]
     pub fn body(color: [u8; 4]) -> LabelStyle {
-        LabelStyle {
-            color,
-            ..LabelStyle::default()
-        }
+        from_type(BODY, color)
     }
+    /// 22/28: the ladder's LABEL is weight 600, the shell's existing label is
+    /// weight 400, so keep 400 via `.with()` for pixel parity at scale 1.0.
     #[must_use]
     pub fn label(color: [u8; 4]) -> LabelStyle {
-        LabelStyle {
-            size: 22.0,
-            line_height: 28.0,
-            color,
-            ..LabelStyle::default()
-        }
+        from_type(LABEL.with(22.0, 28.0, 400), color)
     }
     #[must_use]
     pub fn caption(color: [u8; 4]) -> LabelStyle {
-        LabelStyle {
-            size: 20.0,
-            line_height: 26.0,
-            color,
-            ..LabelStyle::default()
-        }
+        from_type(CAPTION, color)
     }
     #[must_use]
     pub fn h2(color: [u8; 4]) -> LabelStyle {
-        LabelStyle {
-            size: 32.0,
-            line_height: 40.0,
-            weight: 600,
-            color,
-            ..LabelStyle::default()
-        }
+        from_type(H2, color)
     }
+    /// 104/112 w600 tnum: the ladder's DISPLAY is weight 400, the shell's
+    /// existing display is weight 600 tabular, so keep 600 + tnum via
+    /// `.with()`/`.tnum()` for parity at scale 1.0.
     #[must_use]
     pub fn display(color: [u8; 4]) -> LabelStyle {
-        LabelStyle {
-            size: 104.0,
-            line_height: 112.0,
-            weight: 600,
-            tnum: true,
-            color,
-            ..LabelStyle::default()
-        }
+        from_type(DISPLAY.with(104.0, 112.0, 600).tnum(), color)
     }
 }
 
@@ -151,12 +142,12 @@ pub fn blit_centered(c: &mut Canvas, px: &de_api::Pixels, y: i32) {
 
 /// Draw `s` so its visible glyph (not its text box) is centred in `r`.
 /// Used for icon glyphs in buttons and for the letter on a tile.
-pub fn draw_ink_centered(c: &mut Canvas, s: &str, st: &text::LabelStyle, r: Rect) {
-    let Some(px) = text::label(s, *st, None) else {
+pub fn draw_ink_centered(c: &mut Canvas, s: &str, st: &paint_text::LabelStyle, r: Rect) {
+    let Some(px) = paint_text::label(s, *st, None) else {
         return;
     };
     let (x0, y0, x1, y1) =
-        text::ink_bounds(&px).unwrap_or((0, 0, px.width() as i32, px.height() as i32));
+        paint_text::ink_bounds(&px).unwrap_or((0, 0, px.width() as i32, px.height() as i32));
     let (w, h) = (px.width() as i32, px.height() as i32);
     c.blit(
         &de_api::Pixels::new(de_api::Size::new(w, h), px.data().to_vec()),
@@ -171,12 +162,12 @@ pub fn draw_ink_centered(c: &mut Canvas, s: &str, st: &text::LabelStyle, r: Rect
 pub fn draw(
     c: &mut Canvas,
     s: &str,
-    st: &text::LabelStyle,
+    st: &paint_text::LabelStyle,
     x: i32,
     y: i32,
     max_w: Option<i32>,
 ) -> Rect {
-    if let Some(px) = text::label(s, *st, max_w) {
+    if let Some(px) = paint_text::label(s, *st, max_w) {
         let r = Rect::new(x, y, px.width() as i32, px.height() as i32);
         c.blit(
             &de_api::Pixels::new(de_api::Size::new(r.w, r.h), px.data().to_vec()),
@@ -188,13 +179,13 @@ pub fn draw(
 }
 
 /// Centered label horizontally.
-pub fn draw_centered(c: &mut Canvas, s: &str, st: &text::LabelStyle, y: i32) {
+pub fn draw_centered(c: &mut Canvas, s: &str, st: &paint_text::LabelStyle, y: i32) {
     draw_centered_x(c, s, st, c.size().w / 2, y);
 }
 
 /// Label centered on `cx` at `y`.
-pub fn draw_centered_x(c: &mut Canvas, s: &str, st: &text::LabelStyle, cx: i32, y: i32) {
-    if let Some(px) = text::label(s, *st, None) {
+pub fn draw_centered_x(c: &mut Canvas, s: &str, st: &paint_text::LabelStyle, cx: i32, y: i32) {
+    if let Some(px) = paint_text::label(s, *st, None) {
         let w = px.width() as i32;
         let h = px.height() as i32;
         c.blit(
@@ -299,8 +290,8 @@ pub fn status_bar_on_wallpaper(c: &mut Canvas, t: &Theme, info: &StatusInfo) {
 }
 
 /// Label style from a de-design type style plus colour.
-fn type_style(ts: TypeStyle, color: [u8; 4]) -> text::LabelStyle {
-    text::LabelStyle::from_type(ts, color)
+fn type_style(ts: TypeStyle, color: [u8; 4]) -> paint_text::LabelStyle {
+    paint_text::LabelStyle::from_type(ts, color)
 }
 
 /// Top y that centres a line box of `line_h` in a `bar_h` bar.
@@ -314,8 +305,8 @@ fn scaled(base: i32, scale: f32) -> i32 {
 }
 
 /// Blit `s` so its right edge sits at `x`; returns the new left edge.
-fn draw_right(c: &mut Canvas, s: &str, st: &text::LabelStyle, x: i32, y: i32) -> i32 {
-    if let Some(px) = text::label(s, *st, None) {
+fn draw_right(c: &mut Canvas, s: &str, st: &paint_text::LabelStyle, x: i32, y: i32) -> i32 {
+    if let Some(px) = paint_text::label(s, *st, None) {
         let w = px.width() as i32;
         c.blit(
             &de_api::Pixels::new(de_api::Size::new(w, px.height() as i32), px.data().to_vec()),
@@ -418,7 +409,7 @@ fn status_bar_fg(c: &mut Canvas, t: &Theme, info: &StatusInfo, fg: [u8; 4]) {
     let sb = status_bar_metrics(c.size());
     let bar_h = sb.height;
     let scale = sb.scale;
-    let ic = |col: [u8; 4]| text::LabelStyle::icon(sb.icon_px, col);
+    let ic = |col: [u8; 4]| paint_text::LabelStyle::icon(sb.icon_px, col);
     let fg_dim = [fg[0], fg[1], fg[2], (u16::from(fg[3]) * 3 / 5) as u8];
     // Left: clock after the 72 px cutout inset.
     let clock_r = draw(
@@ -562,7 +553,7 @@ pub fn draw_app_icon(c: &mut Canvas, t: &Theme, e: &IconEntry, r: Rect) {
             .chars()
             .find(|ch| ch.is_alphanumeric())
             .map_or_else(|| "?".into(), |ch| ch.to_uppercase().collect());
-        let st = text::LabelStyle {
+        let st = paint_text::LabelStyle {
             size: r.w as f32 * 0.44,
             line_height: r.w as f32 * 0.5,
             weight: 600,
@@ -611,7 +602,7 @@ pub fn settings_row(
     }
     let val_max = (r.w / 2 - 48).max(80);
     let mut val_w = 0;
-    if let Some(px) = text::label(value, style::body(t.text3), Some(val_max)) {
+    if let Some(px) = paint_text::label(value, style::body(t.text3), Some(val_max)) {
         let (vw, vh) = (px.width() as i32, px.height() as i32);
         val_w = vw;
         c.blit(
@@ -632,7 +623,7 @@ pub fn settings_row(
     draw_ink_centered(
         c,
         "\u{e5cc}",
-        &text::LabelStyle::icon(24.0, t.text3),
+        &paint_text::LabelStyle::icon(24.0, t.text3),
         Rect::new(r.x + r.w - 48, y, 32, r.h),
     );
 }
@@ -755,16 +746,16 @@ mod tests {
 
         // The number and glyph must share the danger colour.
         let sb = status_bar_metrics(Size::new(720, 1600));
-        let label = text::label("5", type_style(sb.battery_pct, t.danger), None).expect("label");
+        let label = paint_text::label("5", type_style(sb.battery_pct, t.danger), None).expect("label");
         let label_rect = Rect::new(
             720 - MARGIN - label.width() as i32,
             centered_y(sb.height, sb.battery_pct.line_height),
             label.width() as i32,
             label.height() as i32,
         );
-        let glyph_w = text::label(
+        let glyph_w = paint_text::label(
             "\u{ebdc}",
-            text::LabelStyle::icon(sb.icon_px, t.danger),
+            paint_text::LabelStyle::icon(sb.icon_px, t.danger),
             None,
         )
         .expect("glyph")
@@ -926,5 +917,71 @@ mod tests {
             assert!(row_is_bg(h - 1), "ink below the bar at {size:?}");
             assert!(ink(&px, t.bg) > 0, "empty bar at {size:?}");
         }
+    }
+
+    #[test]
+    fn status_bar_text_fits_inside_the_bar_at_max_font_scale() {
+        let t = &de_design::tokens::DEFAULT;
+        let size = Size::new(720, 1600);
+        let info = StatusInfo {
+            clock: "09:41".into(),
+            battery_pct: Some(100),
+            cellular: vec![sim("AIS"), sim("TRUE-H")],
+            wifi: Some(true),
+            alarm: true,
+            bluetooth: true,
+            ..StatusInfo::default()
+        };
+        crate::chrome::text::with_test_font_scale(1.30, || {
+            let sb = status_bar_metrics(size);
+            assert_eq!(sb.height, 56, "bar height must not grow with font scale");
+            assert!(
+                (sb.clock.size - 24.5 * 1.30).abs() < 1e-4,
+                "clock must follow font scale, got {}",
+                sb.clock.size
+            );
+            assert!((sb.sim_digit.size - 19.25 * 1.30).abs() < 1e-4);
+            assert_eq!(sb.icon_px, status_bar_metrics_at_one(size).icon_px);
+
+            // Every text raster's ink must stay inside the 56 px bar.
+            for (label, ts) in [
+                (info.clock.as_str(), sb.clock),
+                ("100", sb.battery_pct),
+                ("1", sb.sim_digit),
+                ("4G+", sb.badge),
+                ("VoLTE", sb.badge),
+            ] {
+                let px = paint_text::label(label, type_style(ts, [255; 4]), None)
+                    .unwrap_or_else(|| panic!("raster {label}"));
+                let (_, top, _, bottom) = paint_text::ink_bounds(&px)
+                    .unwrap_or_else(|| panic!("ink {label}"));
+                let y = centered_y(sb.height, ts.line_height);
+                assert!(
+                    y + top >= 0 && y + bottom <= sb.height,
+                    "{label}: ink rows {}..{} outside 0..{}",
+                    y + top,
+                    y + bottom,
+                    sb.height
+                );
+            }
+
+            let mut c = Canvas::filled(Size::new(size.w, sb.height), t.bg);
+            status_bar(&mut c, t, &info);
+            let px = c.into_pixels();
+            let row_is_bg = |y: i32| {
+                px.data
+                    .chunks_exact(4)
+                    .skip((y * px.size.w) as usize)
+                    .take(px.size.w as usize)
+                    .all(|p| p.iter().eq(t.bg.iter()))
+            };
+            assert!(row_is_bg(0), "ink above the 56 px bar at 1.30");
+            assert!(row_is_bg(sb.height - 1), "ink below the 56 px bar at 1.30");
+            assert!(ink(&px, t.bg) > 0);
+        });
+    }
+
+    fn status_bar_metrics_at_one(size: Size) -> StatusBarMetrics {
+        StatusBarMetrics::for_metrics(shell_metrics(size), 1.0)
     }
 }

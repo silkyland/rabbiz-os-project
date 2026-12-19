@@ -6,8 +6,10 @@
 
 use de_api::{Pixels, Point, Rect, Size};
 use de_design::tokens::{self, Theme};
+use de_design::type_scale::LABEL;
 use de_paint::{text, Canvas};
 
+use crate::chrome::style;
 use crate::notification_card::{self, CardContent, Ink};
 
 /// Banner height without action buttons (logical px).
@@ -147,13 +149,7 @@ pub fn render(theme: &Theme, m: &HunBannerModel<'_>, size: Size) -> Pixels {
         } else {
             label.as_str()
         };
-        let pill_style = text::LabelStyle {
-            size: 22.0,
-            line_height: 28.0,
-            weight: 600,
-            color: fg,
-            ..text::LabelStyle::default()
-        };
+        let pill_style = style::from_type(LABEL, fg);
         let max_label_w = Some((pill_rect.w - 16).max(1));
         if let Some(px) = text::label(text_str, pill_style, max_label_w) {
             let lw = px.width() as i32;
