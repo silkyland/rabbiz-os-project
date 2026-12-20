@@ -47,6 +47,12 @@ pub const TIMEOUT_OPTIONS: &[(u32, &str)] = &[
 ];
 /// Pills per row in the timeout picker.
 pub const TIMEOUT_COLS: usize = 3;
+/// Shell text-size presets: (percent, pill label). Matches `Prefs::font_scale`.
+pub const TEXT_SIZE_OPTIONS: &[(u16, &str)] = &[(85, "85%"), (100, "100%"), (115, "115%"), (130, "130%")];
+/// Pills per row in the text-size picker (four 150 px pills fit a 720 px card).
+pub const TEXT_SIZE_COLS: usize = 4;
+/// Tolerance for marking the current scale's pill selected.
+pub const FONT_SCALE_TOLERANCE: f32 = 0.005;
 
 /// Which expandable groups are open.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +61,7 @@ pub struct Open {
     pub bluetooth: bool,
     pub wallpaper: bool,
     pub timeout: bool,
+    pub text_size: bool,
     pub search_engine: bool,
     pub keyboard: bool,
 }
@@ -62,6 +69,9 @@ pub struct Open {
 /// `keyboard` glyph — present in the bundled MaterialIconsRound cmap but not
 /// yet a kit constant.
 pub const ICON_KEYBOARD: &str = "\u{e312}";
+/// `format_size` glyph — present in the bundled MaterialIconsRound cmap but
+/// not yet a kit constant.
+pub const ICON_FORMAT_SIZE: &str = "\u{e245}";
 
 /// Stable hit target for every interactive element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +80,8 @@ pub enum Hit {
     None,
     DarkTheme,
     Brightness,
+    TextSizeToggle,
+    TextSizePick(u16),
     Volume,
     Mute,
     Dnd,
@@ -174,6 +186,7 @@ pub struct Facts {
     pub bt_scanning: bool,
     pub wallpaper: String,
     pub timeout_sec: u32,
+    pub font_scale: f32,
     pub search_engine: String,
     pub keyboard_name: String,
     pub osk_haptic: bool,
@@ -377,6 +390,12 @@ pub fn clamp_scroll(scroll: i32, content_h: i32, viewport_h: i32) -> i32 {
 #[must_use]
 pub fn pct(f: f32) -> String {
     format!("{}%", (f.clamp(0.0, 1.0) * 100.0).round() as i32)
+}
+
+/// Row value for the shell text scale (e.g. `1.3` -> `"130%"`).
+#[must_use]
+pub fn font_scale_label(scale: f32) -> String {
+    format!("{}%", (scale * 100.0).round() as i32)
 }
 
 /// Lay out the visible settings list in viewport space. This is the rendering
@@ -726,6 +745,41 @@ fn layout_impl(
             SLIDER_H,
         );
     }
+    if want("Text size") {
+        b.row(
+            View::Nav {
+                icon: ICON_FORMAT_SIZE,
+                title: "Text size",
+                value: font_scale_label(f.font_scale),
+                open: open.text_size,
+            },
+            Hit::TextSizeToggle,
+            ROW_H,
+        );
+        if open.text_size && !filtering {
+            b.divider();
+            let pw = (cw - CARD_PAD * 2 - (TEXT_SIZE_COLS as i32 - 1) * PILL_GAP) / TEXT_SIZE_COLS as i32;
+            let rows = TEXT_SIZE_OPTIONS.len().div_ceil(TEXT_SIZE_COLS);
+            b.y += CARD_PAD;
+            for (ri, chunk) in TEXT_SIZE_OPTIONS.chunks(TEXT_SIZE_COLS).enumerate() {
+                for (ci, (pct, label)) in chunk.iter().enumerate() {
+                    let rx = x + CARD_PAD + ci as i32 * (pw + PILL_GAP);
+                    let ry = b.y + ri as i32 * (PILL_H + PILL_GAP);
+                    let selected = (f.font_scale - f32::from(*pct) / 100.0).abs()
+                        <= FONT_SCALE_TOLERANCE;
+                    b.place(
+                        View::Pill {
+                            label,
+                            selected,
+                        },
+                        Hit::TextSizePick(*pct),
+                        Rect::new(rx, ry, pw, PILL_H),
+                    );
+                }
+            }
+            b.y += rows as i32 * PILL_H + (rows as i32 - 1) * PILL_GAP + CARD_PAD;
+        }
+    }
     finish(&mut items, &mut y, "Display", b);
 
     // ---- Personalization ----------------------------------------------
@@ -959,6 +1013,7 @@ mod tests {
             bt_scanning: false,
             wallpaper: "ember".into(),
             timeout_sec: 600,
+            font_scale: 1.0,
             search_engine: "google".into(),
             keyboard_name: "Rabbiz Keyboard".into(),
             osk_haptic: true,
@@ -1002,6 +1057,7 @@ mod tests {
             bluetooth: false,
             wallpaper: true,
             timeout: true,
+            text_size: true,
             search_engine: true,
             keyboard: true,
         };
@@ -1125,5 +1181,151 @@ mod tests {
         assert_eq!(wallpaper_name("ember"), "Ember");
         assert_eq!(wallpaper_name("aurora"), "Aurora");
         assert_eq!(wallpaper_name("weird"), "weird");
+    }
+
+    #[test]
+    fn display_card_text_size_rows_and_pills() {
+        let f = facts();
+        // Closed: Text size row directly after Brightness, no pills.
+        let (rows, _) = layout(Size::new(720, 4000), 100, 0, &Open::default(), &f, "");
+        let start = rows
+            .iter()
+            .position(|p| matches!(p.view, View::Section("Display")))
+            .expect("Display section");
+        let end = rows[start + 1..]
+            .iter()
+            .position(|p| matches!(p.view, View::Section(_)))
+            .map_or(rows.len(), |i| start + 1 + i);
+        let display = &rows[start..end];
+        let content: Vec<&Placed> = display
+            .iter()
+            .filter(|p| !matches!(p.view, View::CardBg | View::Hairline | View::Section(_)))
+            .collect();
+        let titles: Vec<&str> = content
+            .iter()
+            .filter_map(|p| match &p.view {
+                View::Switch { title, .. }
+                | View::Slider { title, .. }
+                | View::Nav { title, .. } => Some(*title),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(titles, ["Dark theme", "Brightness", "Text size"]);
+        assert_eq!(content.last().unwrap().hit, Hit::TextSizeToggle);
+        assert!(matches!(
+            &content.last().unwrap().view,
+            View::Nav { icon, value, open, .. }
+                if *icon == ICON_FORMAT_SIZE && value == "100%" && !*open
+        ));
+        assert!(!display.iter().any(|p| matches!(p.view, View::Pill { .. })));
+
+        // Open: exactly four pills, one selected at 1.0, all inside card, no overlap, h >= 48.
+        let mut open = Open::default();
+        open.text_size = true;
+        let (rows, _) = layout(Size::new(720, 4000), 100, 0, &open, &f, "");
+        let start = rows
+            .iter()
+            .position(|p| matches!(p.view, View::Section("Display")))
+            .expect("Display section");
+        let end = rows[start + 1..]
+            .iter()
+            .position(|p| matches!(p.view, View::Section(_)))
+            .map_or(rows.len(), |i| start + 1 + i);
+        let display = &rows[start..end];
+        let card = display
+            .iter()
+            .find_map(|p| match p.view {
+                View::CardBg => Some(p.rect),
+                _ => None,
+            })
+            .expect("Display card");
+        let pills: Vec<&Placed> = display
+            .iter()
+            .filter(|p| matches!(p.view, View::Pill { .. }))
+            .collect();
+        assert_eq!(pills.len(), 4);
+        let selected: Vec<&str> = pills
+            .iter()
+            .filter_map(|p| match &p.view {
+                View::Pill { label, selected: true } => Some(*label),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(selected, ["100%"]);
+        for p in &pills {
+            assert!(matches!(
+                p.hit,
+                Hit::TextSizePick(85 | 100 | 115 | 130)
+            ));
+            assert!(p.rect.h >= 48, "pill height {}", p.rect.h);
+            assert!(p.rect.x >= card.x && p.rect.right() <= card.right());
+            assert!(p.rect.y >= card.y && p.rect.bottom() <= card.bottom());
+        }
+        for (i, a) in pills.iter().enumerate() {
+            for b in &pills[i + 1..] {
+                let overlap = a.rect.x < b.rect.right()
+                    && b.rect.x < a.rect.right()
+                    && a.rect.y < b.rect.bottom()
+                    && b.rect.y < a.rect.bottom();
+                assert!(!overlap, "pills overlap: {:?} vs {:?}", a.rect, b.rect);
+            }
+        }
+
+        // Query "text size" keeps the row and drops Brightness.
+        let open = Open::default();
+        let (rows, _) = layout(Size::new(720, 4000), 100, 0, &open, &f, "text size");
+        let hits: Vec<Hit> = rows.iter().map(|p| p.hit).collect();
+        assert!(hits.contains(&Hit::TextSizeToggle));
+        assert!(!hits.contains(&Hit::Brightness));
+        let ns: Vec<&str> = rows
+            .iter()
+            .filter_map(|p| match &p.view {
+                View::Nav { title, .. } => Some(*title),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ns, ["Text size"]);
+    }
+
+    #[test]
+    fn text_size_labels_and_selection_tolerance() {
+        assert_eq!(font_scale_label(1.0), "100%");
+        assert_eq!(font_scale_label(1.3), "130%");
+        assert_eq!(font_scale_label(0.849), "85%");
+        assert_eq!(font_scale_label(0.85), "85%");
+        assert_eq!(font_scale_label(1.15), "115%");
+
+        let mut f = facts();
+        let mut open = Open::default();
+        open.text_size = true;
+        for (scale, want_label, want_pill) in [
+            (1.0_f32, "100%", Some("100%")),
+            (1.3_f32, "130%", Some("130%")),
+            (0.849_f32, "85%", Some("85%")),
+            (0.996_f32, "100%", Some("100%")),
+            (1.0_f32 + 0.004, "100%", Some("100%")),
+        ] {
+            f.font_scale = scale;
+            let (rows, _) = layout(Size::new(720, 4000), 100, 0, &open, &f, "");
+            let nav = rows
+                .iter()
+                .find(|p| p.hit == Hit::TextSizeToggle)
+                .expect("text size row");
+            match &nav.view {
+                View::Nav { value, open, .. } => {
+                    assert_eq!(value, want_label, "value at {scale}");
+                    assert!(*open);
+                }
+                other => panic!("unexpected view {other:?}"),
+            }
+            let selected: Vec<&str> = rows
+                .iter()
+                .filter_map(|p| match &p.view {
+                    View::Pill { label, selected: true } => Some(*label),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(selected, want_pill.map(|l| vec![l]).unwrap_or_default(), "pills at {scale}");
+        }
     }
 }

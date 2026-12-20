@@ -109,6 +109,7 @@ const A11Y_WALLPAPER_PICK_BASE: u64 = 30_000;
 const A11Y_TIMEOUT_PICK_BASE: u64 = 40_000;
 const A11Y_SEARCH_ENGINE_PICK_BASE: u64 = 50_000;
 const A11Y_KEYBOARD_PICK_BASE: u64 = 60_000;
+const A11Y_TEXT_SIZE_PICK_BASE: u64 = 70_000;
 
 /// Semantic control geometry derived from the same `Hit`/layout rows used by
 /// touch and rendering. IDs remain stable across visibility/order changes.
@@ -134,6 +135,7 @@ fn a11y_hit_id(hit: Hit) -> Option<u64> {
         Hit::None | Hit::SearchField | Hit::SearchClear => None,
         Hit::DarkTheme => Some(100),
         Hit::Brightness => Some(101),
+        Hit::TextSizeToggle => Some(105),
         Hit::Volume => Some(102),
         Hit::Mute => Some(103),
         Hit::Dnd => Some(104),
@@ -158,6 +160,7 @@ fn a11y_hit_id(hit: Hit) -> Option<u64> {
         Hit::BtPick(i) => Some(A11Y_BT_PICK_BASE + i as u64),
         Hit::WallpaperPick(i) => Some(A11Y_WALLPAPER_PICK_BASE + i as u64),
         Hit::TimeoutPick(sec) => Some(A11Y_TIMEOUT_PICK_BASE + u64::from(sec)),
+        Hit::TextSizePick(pct) => Some(A11Y_TEXT_SIZE_PICK_BASE + u64::from(pct)),
         Hit::SearchEnginePick(i) => Some(A11Y_SEARCH_ENGINE_PICK_BASE + i as u64),
         Hit::KeyboardPick(i) => Some(A11Y_KEYBOARD_PICK_BASE + i as u64),
     }
@@ -338,6 +341,7 @@ impl SettingsApp {
             bt_scanning: self.bt_scanning,
             wallpaper: self.prefs.wallpaper_id.clone(),
             timeout_sec: self.prefs.screen_timeout_sec,
+            font_scale: self.prefs.font_scale,
             search_engine: self.prefs.search_engine.clone(),
             keyboard_name: self
                 .keyboards
@@ -623,6 +627,18 @@ impl SettingsApp {
                     "Screen timeout: {} — applies on next launch",
                     model::timeout_label(sec)
                 ));
+            }
+            Hit::TextSizeToggle => self.open.text_size = !self.open.text_size,
+            Hit::TextSizePick(pct) => {
+                self.prefs.font_scale = f32::from(pct) / 100.0;
+                let msg = if std::env::var("RABBIZ_FONT_SCALE").is_ok() {
+                    format!(
+                        "Text size: {pct}% — saved; RABBIZ_FONT_SCALE overrides it this session"
+                    )
+                } else {
+                    format!("Text size: {pct}% — applies on next launch")
+                };
+                self.save_prefs(msg);
             }
             Hit::SearchEngineToggle => self.open.search_engine = !self.open.search_engine,
             Hit::SearchEnginePick(idx) => {
@@ -2155,7 +2171,218 @@ mod tests {
         assert_eq!(titles, ["Brightness"]);
     }
 
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    struct EnvGuard {
+        key: &'static str,
+        old: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: Option<&str>) -> Self {
+            let old = std::env::var_os(key);
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+            Self { key, old }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    fn temp_config_home(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rabbiz-settings-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("temp config dir");
+        dir
+    }
+
+    fn tap_hit(h: &mut TestHarness<SettingsApp>, hit: Hit) {
+        let (rows, _) = h.state().placed();
+        let row = rows
+            .iter()
+            .find(|p| p.hit == hit)
+            .unwrap_or_else(|| panic!("row for {hit:?}"));
+        h.tap(Point::new(
+            row.rect.x + row.rect.w / 2,
+            row.rect.y + row.rect.h / 2,
+        ));
+    }
+
+    #[test]
+    fn text_size_row_toggles_and_persists_presets_in_temp_config() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_config_home("text-size");
+        let _xdg = EnvGuard::set("XDG_CONFIG_HOME", Some(dir.to_str().expect("utf8 temp dir")));
+        let _font_env = EnvGuard::set("RABBIZ_FONT_SCALE", None);
+
+        let mut h = TestHarness::new(SettingsApp::new()).with_size(Size::new(720, 4000));
+        h.state_mut().prefs.font_scale = 1.0;
+        let _ = h.render();
+        assert!(!h.state().open.text_size);
+
+        tap_hit(&mut h, Hit::TextSizeToggle);
+        assert!(h.state().open.text_size, "row tap expands the picker");
+
+        tap_hit(&mut h, Hit::TextSizePick(130));
+        assert_eq!(Prefs::load().font_scale, 1.30);
+        assert!(
+            h.state().status.contains("applies on next launch"),
+            "status was {:?}",
+            h.state().status
+        );
+        assert!(h.state().status.contains("130%"));
+        let row = h
+            .state()
+            .placed()
+            .0
+            .into_iter()
+            .find(|p| p.hit == Hit::TextSizeToggle)
+            .expect("text size row");
+        match row.view {
+            View::Nav { ref value, open, .. } => {
+                assert_eq!(value, "130%");
+                assert!(open);
+            }
+            other => panic!("unexpected view {other:?}"),
+        }
+
+        tap_hit(&mut h, Hit::TextSizePick(100));
+        assert_eq!(Prefs::load().font_scale, 1.0);
+        assert!(h.state().status.contains("applies on next launch"));
+        assert!(!h.state().status.contains("RABBIZ_FONT_SCALE"));
+
+        // saved file lives inside the temp dir, not the real prefs
+        let saved = std::fs::read_to_string(Prefs::path()).expect("saved prefs.json");
+        assert!(saved.contains("\"deFontScale\""), "{saved}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn text_size_status_reports_env_override_but_still_saves() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_config_home("text-size-env");
+        let _xdg = EnvGuard::set("XDG_CONFIG_HOME", Some(dir.to_str().expect("utf8 temp dir")));
+        let _font_env = EnvGuard::set("RABBIZ_FONT_SCALE", Some("1.15"));
+
+        let mut h = TestHarness::new(SettingsApp::new()).with_size(Size::new(720, 4000));
+        h.state_mut().open.text_size = true;
+        let _ = h.render();
+        tap_hit(&mut h, Hit::TextSizePick(130));
+        assert_eq!(Prefs::load().font_scale, 1.30, "row still saves the choice");
+        assert!(
+            h.state().status.contains("RABBIZ_FONT_SCALE overrides it this session"),
+            "status was {:?}",
+            h.state().status
+        );
+        assert!(h.state().status.contains("saved"));
+        assert!(!h.state().status.contains("applies on next launch"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn text_size_renders_closed_and_expanded_shots() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_config_home("text-size-shots");
+        let _xdg = EnvGuard::set("XDG_CONFIG_HOME", Some(dir.to_str().expect("utf8 temp dir")));
+        let _font_env = EnvGuard::set("RABBIZ_FONT_SCALE", None);
+        let mut h = TestHarness::new(SettingsApp::new());
+        h.state_mut().prefs.font_scale = 1.0;
+        let _ = h.render();
+
+        let closed = std::path::Path::new("/tmp/rabbiz-shots/settings-text-size-closed-720x1600.png");
+        h.save_png(closed).expect("closed png");
+        let closed_px = h.render();
+
+        h.state_mut().open.text_size = true;
+        let _ = h.render();
+        let expanded_px = h.render();
+        let expanded = std::path::Path::new("/tmp/rabbiz-shots/settings-text-size-expanded-720x1600.png");
+        h.save_png(expanded).expect("expanded png");
+
+        // Four pills are visible inside the viewport and inside the card.
+        let (rows, _) = h.state().placed();
+        let pills: Vec<&Placed> = rows
+            .iter()
+            .filter(|p| matches!(p.view, View::Pill { .. }))
+            .collect();
+        assert_eq!(pills.len(), 4, "all four pills visible without scrolling");
+        let (all, _) = model::layout_all(
+            h.state().size,
+            h.state().top,
+            h.state().scroll,
+            &h.state().open,
+            &h.state().facts(),
+            h.state().query.as_str(),
+        );
+        let card = {
+            let start = all
+                .iter()
+                .position(|p| matches!(p.view, View::Section("Display")))
+                .expect("Display section");
+            all[start..]
+                .iter()
+                .find_map(|p| match p.view {
+                    View::CardBg => Some(p.rect),
+                    _ => None,
+                })
+                .expect("Display card")
+        };
+        for p in &pills {
+            assert!(p.rect.x >= card.x && p.rect.right() <= card.right());
+            assert!(p.rect.y >= card.y && p.rect.bottom() <= card.bottom());
+            assert!(p.rect.x >= 0 && p.rect.right() <= h.size().w);
+            assert!(p.rect.y >= h.state().top && p.rect.bottom() <= h.size().h - ui::BOTTOM_SAFE);
+        }
+        // Title and value never collide on the Nav row (value is right-aligned in the gutter).
+        let row = rows
+            .iter()
+            .find(|p| p.hit == Hit::TextSizeToggle)
+            .expect("text size row");
+        let text_x = row.rect.x + model::TEXT_X;
+        let value_x = row.rect.right() - model::TRAIL_PAD - 30 - SettingsApp::GUTTER;
+        let title_w = value_x - 12 - text_x;
+        assert!(
+            title_w >= 160,
+            "title column too narrow for 'Text size': {title_w}px"
+        );
+        assert_eq!(row.rect.h, model::ROW_H);
+        // Selected chip differs visibly from an unselected one, and expanded differs from closed.
+        let fit_selected = pills
+            .iter()
+            .find(|p| matches!(&p.view, View::Pill { selected: true, .. }))
+            .expect("selected pill");
+        let unselected = pills
+            .iter()
+            .find(|p| matches!(&p.view, View::Pill { selected: false, .. }))
+            .expect("unselected pill");
+        let sample = |px: &Pixels, r: Rect| {
+            let x = r.x + 10;
+            let y = r.y + 10;
+            let at = ((y * px.size.w + x) * 4) as usize;
+            [px.data[at], px.data[at + 1], px.data[at + 2], px.data[at + 3]]
+        };
+        assert_ne!(
+            sample(&expanded_px, fit_selected.rect),
+            sample(&expanded_px, unselected.rect),
+            "selected chip fill should differ from unselected outline"
+        );
+        assert_ne!(closed_px.data, expanded_px.data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 
@@ -2358,6 +2585,55 @@ mod accessibility_tests {
             .nodes
             .iter()
             .any(|node| node.id == A11Y_SEARCH_FIELD_ID));
+    }
+
+    #[test]
+    fn accessibility_text_size_row_and_presets() {
+        let mut h = TestHarness::new(SettingsApp::new());
+        let _ = h.render();
+        let toggle_id = a11y_hit_id(Hit::TextSizeToggle).expect("text size id");
+        let closed = h.accessibility_snapshot().expect("closed snapshot");
+        assert_eq!(closed.validate(), Ok(()));
+        let node = closed
+            .nodes
+            .iter()
+            .find(|node| node.id == toggle_id)
+            .expect("text size node");
+        assert_eq!(node.parent, Some(A11Y_SECTION_DISPLAY_ID));
+        assert_eq!(node.role, AccessibleRole::Button);
+        assert_eq!(node.name, "Text size");
+        assert_eq!(node.value.as_deref(), Some("100%"));
+        assert!(node.actions.contains(&AccessibleAction::Activate));
+        assert!(node.actions.contains(&AccessibleAction::Focus));
+        assert_eq!(node.state.expanded, Some(false));
+        for (pct, label) in model::TEXT_SIZE_OPTIONS {
+            let id = a11y_hit_id(Hit::TextSizePick(*pct)).expect("pick id");
+            assert!(!closed.nodes.iter().any(|n| n.id == id), "pill {label} hidden when closed");
+        }
+
+        h.state_mut().open.text_size = true;
+        let _ = h.render();
+        let open = h.accessibility_snapshot().expect("open snapshot");
+        assert_eq!(open.validate(), Ok(()));
+        let toggle = open
+            .nodes
+            .iter()
+            .find(|node| node.id == toggle_id)
+            .expect("expanded text size node");
+        assert_eq!(toggle.state.expanded, Some(true));
+        for (pct, label) in model::TEXT_SIZE_OPTIONS {
+            let id = a11y_hit_id(Hit::TextSizePick(*pct)).expect("pick id");
+            let pill = open
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .unwrap_or_else(|| panic!("pill {label} present"));
+            assert_eq!(pill.parent, Some(A11Y_SECTION_DISPLAY_ID));
+            assert_eq!(pill.role, AccessibleRole::Button);
+            assert_eq!(pill.name, *label);
+            assert_eq!(pill.state.selected, *pct == 100);
+            assert!(pill.actions.contains(&AccessibleAction::Activate));
+        }
     }
 }
 
