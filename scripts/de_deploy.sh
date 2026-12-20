@@ -9,6 +9,7 @@
 #   /usr/local/bin/rabbiz-session         (mode selector wrapper)
 #   /etc/systemd/system/rabbiz-session.service  (ExecStart→rabbiz-session)
 #   /usr/local/bin/a21s-power-key       (rabbiz-de detection)
+#   /etc/rabbiz-de/device.toml          (display profile: density 280 → 84 px targets)
 # then daemon-reloads and verifies the unit's ExecStart. The DE stays
 # opt-in: no /etc/rabbiz-de/enabled marker is written here — enable it
 # with `rabbiz-session --de`, a user mode file, or the root marker.
@@ -27,7 +28,8 @@ for f in "$OVL/usr/local/bin/rabbiz-session" \
          "$OVL/etc/systemd/system/rabbiz-auth-helper.service" \
          "$OVL/usr/share/xdg-desktop-portal/rabbiz-portals.conf" \
          "$OVL/etc/xdg/mimeapps.list" \
-         "$OVL/etc/xdg/autostart/rabbiz-keyring.desktop"; do
+         "$OVL/etc/xdg/autostart/rabbiz-keyring.desktop" \
+         "$REPO_ROOT/devices/samsung/a21s/device.toml"; do
     [[ -f "$f" ]] || { echo "missing $f" >&2; exit 2; }
 done
 
@@ -51,6 +53,7 @@ scp -q "$OVL/usr/share/xdg-desktop-portal/rabbiz-portals.conf" \
 scp -q "$OVL/etc/xdg/mimeapps.list" "$HOST:$REMOTE_STAGE/rabbiz-mimeapps.list.new"
 scp -q "$OVL/etc/xdg/autostart/rabbiz-keyring.desktop" \
     "$HOST:$REMOTE_STAGE/rabbiz-keyring.desktop.new"
+scp -q "$REPO_ROOT/devices/samsung/a21s/device.toml" "$HOST:$REMOTE_STAGE/device.toml.new"
 
 SKIP_PROBE="${DE_DEPLOY_SKIP_PROBE:-0}"
 case "$SKIP_PROBE" in
@@ -78,6 +81,11 @@ install -m 0644 -o root -g root "\$STAGE/rabbiz-portals.conf.new" \\
 install -m 0644 -o root -g root "\$STAGE/rabbiz-mimeapps.list.new" /etc/xdg/mimeapps.list
 install -m 0644 -o root -g root "\$STAGE/rabbiz-keyring.desktop.new" \\
   /etc/xdg/autostart/rabbiz-keyring.desktop
+# Display profile: density 280 gives real dp touch targets (48 dp = 84 px)
+# in the shell and the app family. Without this file both fall back to 1 px
+# per dp and every target stays at 48 px.
+mkdir -p /etc/rabbiz-de
+install -m 0644 -o root -g root "\$STAGE/device.toml.new" /etc/rabbiz-de/device.toml
 rm -rf -- "\$STAGE"
 
 systemctl daemon-reload
