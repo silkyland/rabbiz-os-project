@@ -83,6 +83,7 @@ pub enum Hit {
     Brightness,
     TextSizeToggle,
     TextSizePick(u16),
+    ReducedMotion,
     Volume,
     Mute,
     Dnd,
@@ -188,6 +189,7 @@ pub struct Facts {
     pub wallpaper: String,
     pub timeout_sec: u32,
     pub font_scale: f32,
+    pub reduced_motion: bool,
     pub search_engine: String,
     pub keyboard_name: String,
     pub osk_haptic: bool,
@@ -806,6 +808,19 @@ fn layout_impl(
             b.y += rows as i32 * PILL_H + (rows as i32 - 1) * PILL_GAP + CARD_PAD;
         }
     }
+    if want("Remove animations") {
+        b.row(
+            View::Switch {
+                icon: icons::ACCESSIBILITY,
+                title: "Remove animations",
+                sub: Some("Skip scale and expansion motion".into()),
+                on: f.reduced_motion,
+                unknown: false,
+            },
+            Hit::ReducedMotion,
+            ROW_H,
+        );
+    }
     finish(&mut items, &mut y, "Display", b);
 
     // ---- Personalization ----------------------------------------------
@@ -1040,6 +1055,7 @@ mod tests {
             wallpaper: "ember".into(),
             timeout_sec: 600,
             font_scale: 1.0,
+            reduced_motion: false,
             search_engine: "google".into(),
             keyboard_name: "Rabbiz Keyboard".into(),
             osk_haptic: true,
@@ -1236,13 +1252,36 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(titles, ["Dark theme", "Brightness", "Text size"]);
-        assert_eq!(content.last().unwrap().hit, Hit::TextSizeToggle);
+        assert_eq!(
+            titles,
+            ["Dark theme", "Brightness", "Text size", "Remove animations"]
+        );
+        let text_size = content
+            .iter()
+            .find(|p| p.hit == Hit::TextSizeToggle)
+            .expect("text size row");
         assert!(matches!(
-            &content.last().unwrap().view,
+            &text_size.view,
             View::Nav { icon, value, open, .. }
                 if *icon == ICON_FORMAT_SIZE && value == "100%" && !*open
         ));
+        let remove_anim = content.last().unwrap();
+        assert_eq!(remove_anim.hit, Hit::ReducedMotion);
+        assert!(matches!(
+            &remove_anim.view,
+            View::Switch { icon, title, sub, on: false, unknown: false }
+                if *icon == icons::ACCESSIBILITY
+                    && *title == "Remove animations"
+                    && sub.as_deref() == Some("Skip scale and expansion motion")
+        ));
+        // Remove animations sits directly after Text size when closed.
+        assert_eq!(
+            content
+                .iter()
+                .position(|p| p.hit == Hit::TextSizeToggle)
+                .map(|i| i + 1),
+            Some(content.len() - 1)
+        );
         assert!(!display.iter().any(|p| matches!(p.view, View::Pill { .. })));
 
         // Open: exactly four pills, one selected at 1.0, all inside card, no overlap, h >= 48.
@@ -1296,6 +1335,23 @@ mod tests {
                 assert!(!overlap, "pills overlap: {:?} vs {:?}", a.rect, b.rect);
             }
         }
+        // Expanded: Text size row, pills, then Remove animations.
+        let ts_idx = display
+            .iter()
+            .position(|p| p.hit == Hit::TextSizeToggle)
+            .expect("text size row open");
+        let rm_idx = display
+            .iter()
+            .position(|p| p.hit == Hit::ReducedMotion)
+            .expect("remove animations row open");
+        assert!(ts_idx < rm_idx);
+        for pill in &pills {
+            let pill_idx = display
+                .iter()
+                .position(|p| std::ptr::eq(*pill, p))
+                .expect("pill placed");
+            assert!(ts_idx < pill_idx && pill_idx < rm_idx);
+        }
 
         // Query "text size" keeps the row and drops Brightness.
         let open = Open::default();
@@ -1303,6 +1359,7 @@ mod tests {
         let hits: Vec<Hit> = rows.iter().map(|p| p.hit).collect();
         assert!(hits.contains(&Hit::TextSizeToggle));
         assert!(!hits.contains(&Hit::Brightness));
+        assert!(!hits.contains(&Hit::ReducedMotion));
         let ns: Vec<&str> = rows
             .iter()
             .filter_map(|p| match &p.view {

@@ -10,6 +10,8 @@ use de_design::motion::{self, DegradeLevel, FormFactor, MotionKind, MotionScheme
 pub struct AnimationClock {
     pub now_s: f64,
     scheme: MotionScheme,
+    /// Scheme requested by the session; restored when a restriction clears.
+    requested_scheme: MotionScheme,
     no_bounce: bool,
     form_factor: FormFactor,
 }
@@ -31,6 +33,7 @@ impl AnimationClock {
             } else {
                 scheme
             },
+            requested_scheme: scheme,
             no_bounce,
             ..Self::default()
         }
@@ -58,6 +61,18 @@ impl AnimationClock {
 
     pub fn set_form_factor(&mut self, form_factor: FormFactor) {
         self.form_factor = form_factor;
+    }
+
+    /// Apply or clear reduced motion without changing the requested scheme.
+    /// While restricted the effective scheme is [`MotionScheme::Standard`];
+    /// clearing restores the scheme passed to [`Self::with_motion`]. Idempotent.
+    pub fn set_motion_restricted(&mut self, restricted: bool) {
+        self.no_bounce = restricted;
+        self.scheme = if restricted {
+            MotionScheme::Standard
+        } else {
+            self.requested_scheme
+        };
     }
 
     #[must_use]
@@ -335,6 +350,47 @@ mod tests {
                 assert_eq!(spring.value, 1.0);
             }
         }
+    }
+
+    #[test]
+    fn set_motion_restricted_forces_standard_and_restores_requested_scheme() {
+        let mut clock = AnimationClock::with_motion(MotionScheme::Expressive, false, false);
+        assert!(!clock.motion_restricted());
+        assert_eq!(clock.scheme(), MotionScheme::Expressive);
+
+        clock.set_motion_restricted(true);
+        assert!(clock.motion_restricted());
+        assert_eq!(clock.scheme(), MotionScheme::Standard);
+        assert_eq!(
+            clock.spring_bounce(SpringPreset::Snappy, MotionKind::Spatial).to_bits(),
+            0
+        );
+
+        // Idempotent while restricted.
+        clock.set_motion_restricted(true);
+        assert!(clock.motion_restricted());
+        assert_eq!(clock.scheme(), MotionScheme::Standard);
+
+        clock.set_motion_restricted(false);
+        assert!(!clock.motion_restricted());
+        assert_eq!(clock.scheme(), MotionScheme::Expressive);
+        assert!(
+            clock.spring_bounce(SpringPreset::Snappy, MotionKind::Spatial) > 0.0,
+            "requested expressive scheme must return when restriction clears"
+        );
+
+        // Idempotent while cleared.
+        clock.set_motion_restricted(false);
+        assert!(!clock.motion_restricted());
+        assert_eq!(clock.scheme(), MotionScheme::Expressive);
+
+        // A clock that started restricted restores the requested scheme too.
+        let mut started = AnimationClock::with_motion(MotionScheme::Expressive, true, false);
+        assert!(started.motion_restricted());
+        assert_eq!(started.scheme(), MotionScheme::Standard);
+        started.set_motion_restricted(false);
+        assert!(!started.motion_restricted());
+        assert_eq!(started.scheme(), MotionScheme::Expressive);
     }
 
     #[test]

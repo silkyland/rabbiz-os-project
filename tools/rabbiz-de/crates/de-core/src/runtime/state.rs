@@ -459,6 +459,32 @@ pub(crate) fn shell_locales_vec_for(language: Option<&str>) -> Vec<String> {
     }
 }
 
+/// Environment override for reduced motion (`1`/`true` on, `0`/`false` off).
+pub(crate) const REDUCED_MOTION_ENV: &str = "RABBIZ_REDUCED_MOTION";
+
+/// Resolve reduced motion from an optional environment value and the stored
+/// preference (mirrors `de_ui::chrome::text::resolve_font_scale`):
+/// `1`/`true` force on, `0`/`false` force off, anything else falls through to
+/// the preference.
+#[must_use]
+pub(crate) fn resolve_reduced_motion(env: Option<&str>, pref: bool) -> bool {
+    match env.map(str::trim) {
+        Some("1" | "true") => true,
+        Some("0" | "false") => false,
+        _ => pref,
+    }
+}
+
+/// Apply the effective reduced-motion value (env over pref) to the live
+/// clock; used by startup and by `ReloadTheme`.
+pub(crate) fn apply_reduced_motion(
+    clock: &mut de_paint::animation::AnimationClock,
+    env: Option<&str>,
+    pref: bool,
+) {
+    clock.set_motion_restricted(resolve_reduced_motion(env, pref));
+}
+
 /// Resolve the active `(light, accent RGBA)` pair for the appearance writer:
 /// the `deAccent` id wins when known, else the already-resolved `theme.accent`.
 pub(crate) fn appearance_request(
@@ -514,14 +540,14 @@ pub fn init(flags: &Flags, display: &mut Display<De>) -> Result<De, InitError> {
         Ok("expressive") => de_design::motion::MotionScheme::Expressive,
         _ => de_design::motion::MotionScheme::Standard,
     };
-    let reduced_motion = matches!(
-        std::env::var("RABBIZ_REDUCED_MOTION").as_deref(),
-        Ok("1" | "true")
+    let mut app_prefs = de_apps::prefs::AppPrefs::load();
+    let reduced_motion = resolve_reduced_motion(
+        std::env::var(REDUCED_MOTION_ENV).ok().as_deref(),
+        app_prefs.prefs().reduced_motion,
     );
     let motion_clock =
         de_paint::animation::AnimationClock::with_motion(scheme, reduced_motion, false)
             .for_form_factor(form_factor);
-    let mut app_prefs = de_apps::prefs::AppPrefs::load();
     let first_run_locale = shell_locale_for(app_prefs.prefs().language.as_deref());
     let catalog =
         de_apps::catalog::Catalog::scan(&shell_locales_vec_for(Some(first_run_locale.code())));
@@ -1312,6 +1338,55 @@ mod tests {
             assert_eq!(visible.bottom, de_design::tokens::GESTURE_BAR_HEIGHT);
             assert_eq!(system_bar_insets(size, true), de_api::EdgeInsets::ZERO);
         }
+    }
+
+    #[test]
+    fn reduced_motion_resolver_takes_env_over_prefs_in_both_directions() {
+        assert!(resolve_reduced_motion(Some("1"), false));
+        assert!(resolve_reduced_motion(Some("true"), false));
+        assert!(resolve_reduced_motion(Some(" 1 "), false));
+        assert!(!resolve_reduced_motion(Some("0"), true));
+        assert!(!resolve_reduced_motion(Some("false"), true));
+        assert!(!resolve_reduced_motion(Some(" false "), true));
+        // Unrecognised/absent env falls through to the preference.
+        assert!(resolve_reduced_motion(Some("yes"), true));
+        assert!(!resolve_reduced_motion(Some("yes"), false));
+        assert!(resolve_reduced_motion(Some(""), true));
+        assert!(!resolve_reduced_motion(Some(""), false));
+        assert!(resolve_reduced_motion(None, true));
+        assert!(!resolve_reduced_motion(None, false));
+    }
+
+    #[test]
+    fn reload_theme_applies_changed_reduced_motion_pref_to_clock() {
+        let mut clock =
+            de_paint::animation::AnimationClock::with_motion(
+                de_design::motion::MotionScheme::Expressive,
+                false,
+                false,
+            );
+        let mut prefs = de_config::Prefs::default();
+        assert!(!prefs.reduced_motion);
+        apply_reduced_motion(&mut clock, None, prefs.reduced_motion);
+        assert!(!clock.motion_restricted());
+        assert_eq!(clock.scheme(), de_design::motion::MotionScheme::Expressive);
+
+        // ReloadTheme path: prefs change on disk, reload re-applies to clock.
+        prefs.reduced_motion = true;
+        apply_reduced_motion(&mut clock, None, prefs.reduced_motion);
+        assert!(clock.motion_restricted());
+        assert_eq!(clock.scheme(), de_design::motion::MotionScheme::Standard);
+
+        prefs.reduced_motion = false;
+        apply_reduced_motion(&mut clock, None, prefs.reduced_motion);
+        assert!(!clock.motion_restricted());
+        assert_eq!(clock.scheme(), de_design::motion::MotionScheme::Expressive);
+
+        // Env override still wins on reload.
+        apply_reduced_motion(&mut clock, Some("1"), false);
+        assert!(clock.motion_restricted());
+        apply_reduced_motion(&mut clock, Some("0"), true);
+        assert!(!clock.motion_restricted());
     }
 
     #[test]

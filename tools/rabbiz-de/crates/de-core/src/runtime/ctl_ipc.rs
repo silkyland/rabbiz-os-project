@@ -749,6 +749,13 @@ impl De {
                 } else {
                     de_design::theme::persisted_mode().theme()
                 };
+                crate::state::apply_reduced_motion(
+                    &mut self.motion_clock,
+                    std::env::var(crate::state::REDUCED_MOTION_ENV)
+                        .ok()
+                        .as_deref(),
+                    self.app_prefs.prefs().reduced_motion,
+                );
                 crate::state::schedule_appearance(self.app_prefs.prefs(), &self.theme);
                 self.osd_fx.mark_stale();
                 self.hun_fx.mark_stale();

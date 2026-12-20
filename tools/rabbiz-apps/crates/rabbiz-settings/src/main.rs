@@ -136,6 +136,7 @@ fn a11y_hit_id(hit: Hit) -> Option<u64> {
         Hit::DarkTheme => Some(100),
         Hit::Brightness => Some(101),
         Hit::TextSizeToggle => Some(105),
+        Hit::ReducedMotion => Some(106),
         Hit::Volume => Some(102),
         Hit::Mute => Some(103),
         Hit::Dnd => Some(104),
@@ -342,6 +343,7 @@ impl SettingsApp {
             wallpaper: self.prefs.wallpaper_id.clone(),
             timeout_sec: self.prefs.screen_timeout_sec,
             font_scale: self.prefs.font_scale,
+            reduced_motion: self.prefs.reduced_motion,
             search_engine: self.prefs.search_engine.clone(),
             keyboard_name: self
                 .keyboards
@@ -637,6 +639,18 @@ impl SettingsApp {
                     )
                 } else {
                     format!("Text size: {pct}% — applies on next launch")
+                };
+                self.save_prefs(msg);
+            }
+            Hit::ReducedMotion => {
+                self.prefs.reduced_motion = !self.prefs.reduced_motion;
+                let state = if self.prefs.reduced_motion { "on" } else { "off" };
+                let msg = if std::env::var("RABBIZ_REDUCED_MOTION").is_ok() {
+                    format!(
+                        "Remove animations: {state} — saved; RABBIZ_REDUCED_MOTION overrides it this session"
+                    )
+                } else {
+                    format!("Remove animations: {state} — applies on next launch")
                 };
                 self.save_prefs(msg);
             }
@@ -2290,6 +2304,166 @@ mod tests {
         );
         assert!(h.state().status.contains("saved"));
         assert!(!h.state().status.contains("applies on next launch"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reduced_motion_row_order_a11y_and_toggle_persists_in_temp_config() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_config_home("reduced-motion");
+        let _xdg = EnvGuard::set("XDG_CONFIG_HOME", Some(dir.to_str().expect("utf8 temp dir")));
+        let _motion_env = EnvGuard::set("RABBIZ_REDUCED_MOTION", None);
+
+        let mut h = TestHarness::new(SettingsApp::new()).with_size(Size::new(720, 4000));
+        h.state_mut().prefs.reduced_motion = false;
+        let _ = h.render();
+
+        fn display_rows(h: &TestHarness<SettingsApp>) -> Vec<Placed> {
+            let (rows, _) = model::layout_all(
+                h.state().size,
+                h.state().top,
+                h.state().scroll,
+                &h.state().open,
+                &h.state().facts(),
+                h.state().query.as_str(),
+            );
+            let start = rows
+                .iter()
+                .position(|p| matches!(p.view, View::Section("Display")))
+                .expect("Display section");
+            let end = rows[start + 1..]
+                .iter()
+                .position(|p| matches!(p.view, View::Section(_)))
+                .map_or(rows.len(), |i| start + 1 + i);
+            rows[start..end].to_vec()
+        }
+
+        fn display_titles(rows: &[Placed]) -> Vec<&'static str> {
+            rows.iter()
+                .filter_map(|p| match &p.view {
+                    View::Switch { title, .. }
+                    | View::Slider { title, .. }
+                    | View::Nav { title, .. } => Some(*title),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        // Closed: Dark theme, Brightness, Text size, Remove animations.
+        let closed = display_rows(&h);
+        assert_eq!(
+            display_titles(&closed),
+            ["Dark theme", "Brightness", "Text size", "Remove animations"]
+        );
+        let content: Vec<&Placed> = closed
+            .iter()
+            .filter(|p| !matches!(p.view, View::CardBg | View::Hairline | View::Section(_)))
+            .collect();
+        let ts_closed = content
+            .iter()
+            .position(|p| p.hit == Hit::TextSizeToggle)
+            .expect("text size row");
+        let rm_closed = content
+            .iter()
+            .position(|p| p.hit == Hit::ReducedMotion)
+            .expect("remove animations row");
+        assert_eq!(rm_closed, ts_closed + 1, "directly after Text size");
+        assert_eq!(rm_closed, content.len() - 1, "last row of Display card");
+        let switch = content[rm_closed];
+        assert!(matches!(
+            &switch.view,
+            View::Switch { icon, title, sub, on: false, unknown: false }
+                if *icon == icons::ACCESSIBILITY
+                    && *title == "Remove animations"
+                    && sub.as_deref() == Some("Skip scale and expansion motion")
+        ));
+
+        // Accessibility tree exposes the switch in the Display section.
+        let snapshot = h.accessibility_snapshot().expect("closed snapshot");
+        assert_eq!(snapshot.validate(), Ok(()));
+        let rm_id = a11y_hit_id(Hit::ReducedMotion).expect("reduced motion id");
+        let node = snapshot
+            .nodes
+            .iter()
+            .find(|n| n.id == rm_id)
+            .expect("reduced motion node");
+        assert_eq!(node.parent, Some(A11Y_SECTION_DISPLAY_ID));
+        assert_eq!(node.role, AccessibleRole::Checkbox);
+        assert_eq!(node.name, "Remove animations");
+        assert_eq!(
+            node.value.as_deref(),
+            Some("Skip scale and expansion motion")
+        );
+        assert_eq!(node.state.checked, Some(false));
+        assert!(node.actions.contains(&AccessibleAction::Toggle));
+        assert!(node.actions.contains(&AccessibleAction::Focus));
+        assert_eq!(node.bounds, switch.rect);
+
+        // Expanded Text size: four pills sit between Text size and Remove animations.
+        h.state_mut().open.text_size = true;
+        let _ = h.render();
+        let open = display_rows(&h);
+        assert_eq!(
+            display_titles(&open),
+            ["Dark theme", "Brightness", "Text size", "Remove animations"]
+        );
+        let ts_open = open
+            .iter()
+            .position(|p| p.hit == Hit::TextSizeToggle)
+            .expect("text size row open");
+        let rm_open = open
+            .iter()
+            .position(|p| p.hit == Hit::ReducedMotion)
+            .expect("remove animations row open");
+        let pill_idxs: Vec<usize> = open
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| matches!(p.view, View::Pill { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(pill_idxs.len(), 4);
+        assert!(pill_idxs.iter().all(|&i| ts_open < i && i < rm_open));
+        let open_snapshot = h.accessibility_snapshot().expect("open snapshot");
+        assert_eq!(open_snapshot.validate(), Ok(()));
+        assert!(open_snapshot.nodes.iter().any(|n| n.id == rm_id));
+
+        // Toggling on saves prefs and updates the visible/a11y state.
+        tap_hit(&mut h, Hit::ReducedMotion);
+        assert!(h.state().prefs.reduced_motion);
+        assert!(Prefs::load().reduced_motion, "pref persisted");
+        assert!(
+            h.state().status.contains("Remove animations: on"),
+            "status was {:?}",
+            h.state().status
+        );
+        assert!(h.state().status.contains("applies on next launch"));
+        assert!(!h.state().status.contains("RABBIZ_REDUCED_MOTION"));
+        let saved = std::fs::read_to_string(Prefs::path()).expect("saved prefs.json");
+        assert!(saved.contains("\"deReducedMotion\": true"), "{saved}");
+        let _ = h.render();
+        let on_snapshot = h.accessibility_snapshot().expect("on snapshot");
+        let on_node = on_snapshot
+            .nodes
+            .iter()
+            .find(|n| n.id == rm_id)
+            .expect("on node");
+        assert_eq!(on_node.state.checked, Some(true));
+        let row = h
+            .state()
+            .placed()
+            .0
+            .into_iter()
+            .find(|p| p.hit == Hit::ReducedMotion)
+            .expect("reduced motion row");
+        assert!(matches!(row.view, View::Switch { on: true, .. }));
+
+        // Toggling off persists false.
+        tap_hit(&mut h, Hit::ReducedMotion);
+        assert!(!h.state().prefs.reduced_motion);
+        assert!(!Prefs::load().reduced_motion);
+        assert!(h.state().status.contains("Remove animations: off"));
+        let saved = std::fs::read_to_string(Prefs::path()).expect("saved prefs.json");
+        assert!(saved.contains("\"deReducedMotion\": false"), "{saved}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

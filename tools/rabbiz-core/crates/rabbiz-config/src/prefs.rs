@@ -202,6 +202,12 @@ pub struct Prefs {
     /// Clamped on read and write; changing it takes effect after a shell restart.
     #[serde(rename = "deFontScale", default = "default_font_scale")]
     pub font_scale: f32,
+    /// Reduced motion (`deReducedMotion`): drop optional scale/expansion
+    /// motion while keeping colour feedback; default off. `RABBIZ_REDUCED_MOTION`
+    /// overrides it, and a changed value takes effect on the next launch unless
+    /// the shell is told to reload.
+    #[serde(rename = "deReducedMotion", default)]
+    pub reduced_motion: bool,
 }
 
 impl Default for Prefs {
@@ -228,6 +234,7 @@ impl Default for Prefs {
             auto_rotate: true,
             rotation_lock: "portrait".into(),
             font_scale: default_font_scale(),
+            reduced_motion: false,
         }
     }
 }
@@ -948,5 +955,23 @@ mod keyguard_privacy_tests {
         p.font_scale = 0.5;
         let json = p.to_json();
         assert!(json.contains("\"deFontScale\": 0.85"), "{json}");
+    }
+
+    #[test]
+    fn reduced_motion_defaults_false_and_round_trips() {
+        assert!(!Prefs::default().reduced_motion);
+        let mut p = Prefs::default();
+        p.reduced_motion = true;
+        let json = p.to_json();
+        assert!(json.contains("\"deReducedMotion\": true"), "{json}");
+        let back = Prefs::from_json(&json).expect("from_json");
+        assert!(back.reduced_motion);
+        assert_eq!(back, p);
+
+        let missing = Prefs::from_json("{}").expect("missing key");
+        assert!(!missing.reduced_motion);
+        let explicit_false =
+            Prefs::from_json(r#"{"deReducedMotion":false}"#).expect("explicit false");
+        assert!(!explicit_false.reduced_motion);
     }
 }
