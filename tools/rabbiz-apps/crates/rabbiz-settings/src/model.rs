@@ -1,7 +1,8 @@
 //! Pure settings-screen model: row layout, hit targets, labels.
 //! No I/O — everything here is unit-testable.
 
-use de_api::{Rect, Size};
+use de_api::{Point, Rect, Size};
+use de_design::metrics::Metrics;
 use rabbiz_app_kit::{icons, ui};
 
 /// Standard interactive row height (leading icon + title + summary).
@@ -396,6 +397,31 @@ pub fn pct(f: f32) -> String {
 #[must_use]
 pub fn font_scale_label(scale: f32) -> String {
     format!("{}%", (scale * 100.0).round() as i32)
+}
+
+/// Hit-test placed rows for a touch at `pos`. Pill chips expand to the
+/// minimum touch target and overlapping targets resolve to the nearest
+/// visual centre (so dense grids have no dead zone and no double hit); all
+/// other rows keep their drawn rect.
+#[must_use]
+pub fn hit_placed(rows: &[Placed], pos: Point, bounds: Size, metrics: Metrics) -> Hit {
+    let pills: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| matches!(p.view, View::Pill { .. }))
+        .map(|(i, _)| i)
+        .collect();
+    if !pills.is_empty() {
+        let rects: Vec<Rect> = pills.iter().map(|&i| rows[i].rect).collect();
+        if let Some(k) = ui::hit_cells_with_metrics(&rects, pos, bounds, metrics) {
+            return rows[pills[k]].hit;
+        }
+    }
+    rows.iter()
+        .rev()
+        .filter(|p| !matches!(p.view, View::Pill { .. }))
+        .find(|p| p.rect.contains(pos))
+        .map_or(Hit::None, |p| p.hit)
 }
 
 /// Lay out the visible settings list in viewport space. This is the rendering
@@ -1285,6 +1311,142 @@ mod tests {
             })
             .collect();
         assert_eq!(ns, ["Text size"]);
+    }
+
+    #[test]
+    fn pill_hit_expands_target_and_resolves_nearest_centre() {
+        let mut f = facts();
+        f.font_scale = 1.0;
+        let mut open = Open::default();
+        open.text_size = true;
+        let bounds = Size::new(720, 1600);
+        let (rows, _) = layout(bounds, 100, 0, &open, &f, "");
+        let pills: Vec<&Placed> = rows
+            .iter()
+            .filter(|p| matches!(p.view, View::Pill { .. }))
+            .collect();
+        assert_eq!(pills.len(), 4);
+        let first = pills[0];
+        let second = pills[1];
+        let metrics = ui::display_metrics_with_density(
+            bounds,
+            rabbiz_app_kit::FormFactor::Handset,
+            280,
+        );
+        assert_eq!(metrics.minimum_target, 84);
+
+        // 15 px above the visual centre and 12 px above the visual top both
+        // select that pill; the latter only works with the 84 px target.
+        let c = first.rect.center();
+        assert_eq!(
+            hit_placed(&rows, Point::new(c.x, c.y - 15), bounds, metrics),
+            first.hit
+        );
+        assert_eq!(
+            hit_placed(&rows, Point::new(c.x, first.rect.y - 12), bounds, metrics),
+            first.hit
+        );
+        let legacy = ui::display_metrics_with_density(
+            bounds,
+            rabbiz_app_kit::FormFactor::Handset,
+            0,
+        );
+        assert_eq!(
+            hit_placed(&rows, Point::new(c.x, first.rect.y - 12), bounds, legacy),
+            Hit::None
+        );
+
+        // Tap in the 10 px gap between the first two pills: nearer centre wins.
+        let gap_left = first.rect.right() + 2;
+        let gap_right = second.rect.x - 2;
+        let mid_y = c.y;
+        assert_eq!(
+            hit_placed(&rows, Point::new(gap_left, mid_y), bounds, metrics),
+            first.hit,
+            "2 px into the gap is nearer the first pill"
+        );
+        assert_eq!(
+            hit_placed(&rows, Point::new(gap_right, mid_y), bounds, metrics),
+            second.hit,
+            "2 px before the second pill is nearer its centre"
+        );
+        // Taps on non-pill rows keep their drawn rect.
+        let row = rows
+            .iter()
+            .find(|p| p.hit == Hit::TextSizeToggle)
+            .expect("text size row");
+        assert_eq!(
+            hit_placed(
+                &rows,
+                Point::new(row.rect.x + 10, row.rect.y + 10),
+                bounds,
+                metrics
+            ),
+            Hit::TextSizeToggle
+        );
+        assert_eq!(
+            hit_placed(&rows, Point::new(2, bounds.h - 2), bounds, metrics),
+            Hit::None
+        );
+    }
+
+    #[test]
+    fn pill_hit_clusters_stay_independent_across_cards() {
+        let mut f = facts();
+        f.font_scale = 1.0;
+        let mut open = Open::default();
+        open.text_size = true;
+        open.timeout = true;
+        let bounds = Size::new(720, 1600);
+        let (rows, _) = layout_all(bounds, 100, 0, &open, &f, "");
+        let metrics = ui::display_metrics_with_density(
+            bounds,
+            rabbiz_app_kit::FormFactor::Handset,
+            280,
+        );
+        // Both pill groups are open; tapping a plain row between them still
+        // selects that row instead of a far-away pill.
+        let row = rows
+            .iter()
+            .find(|p| p.hit == Hit::TextSizeToggle)
+            .expect("text size row");
+        let row_hit = hit_placed(
+            &rows,
+            Point::new(row.rect.x + 10, row.rect.y + 10),
+            bounds,
+            metrics,
+        );
+        assert_eq!(row_hit, Hit::TextSizeToggle);
+        // The timeout grid expands to 84 px too: 12 px above the first-row
+        // 15s pill's visual top still selects it (no nearer centre above it).
+        let timeout_pill = rows
+            .iter()
+            .find(|p| p.hit == Hit::TimeoutPick(15))
+            .expect("15s pill");
+        let tc = timeout_pill.rect.center();
+        assert_eq!(
+            hit_placed(
+                &rows,
+                Point::new(tc.x, timeout_pill.rect.y - 12),
+                bounds,
+                metrics
+            ),
+            Hit::TimeoutPick(15)
+        );
+        // Row between the two groups that is not a pill.
+        let dark_row = rows
+            .iter()
+            .find(|p| p.hit == Hit::DarkTheme)
+            .expect("dark row");
+        assert_eq!(
+            hit_placed(
+                &rows,
+                Point::new(dark_row.rect.x + 10, dark_row.rect.y + 10),
+                bounds,
+                metrics
+            ),
+            Hit::DarkTheme
+        );
     }
 
     #[test]

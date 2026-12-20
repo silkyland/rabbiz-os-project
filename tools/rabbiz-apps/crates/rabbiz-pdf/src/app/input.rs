@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use de_api::{Point, Rect};
+use de_api::{Point, Rect, Size};
 use de_design::motion::{bezier_eval, BEZIER_STANDARD};
 use rabbiz_app_kit::ui;
 use rabbiz_app_kit::{
@@ -124,14 +124,15 @@ impl PdfApp {
         if self.touch.is_some() {
             return;
         }
+        let bounds = Size::new(self.cur_w.max(1), self.cur_h.max(1));
         match self.screen {
             Screen::Picker => {
-                if super::screens::refresh_rect(self.cur_w).contains(pos) {
+                if ui::hit_rect(super::screens::refresh_rect(self.cur_w), bounds).contains(pos) {
                     self.picker_action_pressed = true;
                     return;
                 }
                 if self.files.is_empty()
-                    && super::screens::state_action_rect(self.cur_w, self.cur_h).contains(pos)
+                    && ui::hit_rect(super::screens::state_action_rect(self.cur_w, self.cur_h), bounds).contains(pos)
                 {
                     self.rescan_pressed = true;
                     return;
@@ -144,11 +145,11 @@ impl PdfApp {
             }
             Screen::Viewer => {
                 let ch = chrome(self.cur_w, self.cur_h);
-                if self.chrome_vis && ch.back.contains(pos) {
+                if self.chrome_vis && ui::hit_rect(ch.back, bounds).contains(pos) {
                     self.back_pressed = true;
                     return;
                 }
-                if self.chrome_vis && ch.grid_btn.contains(pos) {
+                if self.chrome_vis && ui::hit_rect(ch.grid_btn, bounds).contains(pos) {
                     self.grid_pressed = true;
                     return;
                 }
@@ -165,7 +166,7 @@ impl PdfApp {
             }
             Screen::Overview => {
                 let ch = chrome(self.cur_w, self.cur_h);
-                if ch.back.contains(pos) {
+                if ui::hit_rect(ch.back, bounds).contains(pos) {
                     self.back_pressed = true;
                     return;
                 }
@@ -173,13 +174,13 @@ impl PdfApp {
             }
             Screen::Error => {
                 if self.last_path.is_some()
-                    && super::screens::state_action_rect(self.cur_w, self.cur_h).contains(pos)
+                    && ui::hit_rect(super::screens::state_action_rect(self.cur_w, self.cur_h), bounds).contains(pos)
                 {
                     self.retry_pressed = true;
                     return;
                 }
                 let ch = chrome(self.cur_w, self.cur_h);
-                if ch.back.contains(pos) {
+                if ui::hit_rect(ch.back, bounds).contains(pos) {
                     self.back_pressed = true;
                 }
             }
@@ -255,34 +256,36 @@ impl PdfApp {
     }
 
     fn touch_up(&mut self, id: i32, pos: Point) {
+        let bounds = Size::new(self.cur_w.max(1), self.cur_h.max(1));
         let ch = chrome(self.cur_w, self.cur_h);
         let action = super::screens::state_action_rect(self.cur_w, self.cur_h);
+        let action_hit = ui::hit_rect(action, bounds);
         if std::mem::take(&mut self.picker_action_pressed) {
-            if super::screens::refresh_rect(self.cur_w).contains(pos) {
+            if ui::hit_rect(super::screens::refresh_rect(self.cur_w), bounds).contains(pos) {
                 self.rescan_picker();
             }
             return;
         }
         if std::mem::take(&mut self.rescan_pressed) {
-            if action.contains(pos) {
+            if action_hit.contains(pos) {
                 self.rescan_picker();
             }
             return;
         }
         if std::mem::take(&mut self.retry_pressed) {
-            if let Some(path) = self.last_path.clone().filter(|_| action.contains(pos)) {
+            if let Some(path) = self.last_path.clone().filter(|_| action_hit.contains(pos)) {
                 self.open_path(&path);
             }
             return;
         }
         if std::mem::take(&mut self.back_pressed) {
-            if ch.back.contains(pos) {
+            if ui::hit_rect(ch.back, bounds).contains(pos) {
                 self.leave_chrome();
             }
             return;
         }
         if std::mem::take(&mut self.grid_pressed) {
-            if ch.grid_btn.contains(pos) {
+            if ui::hit_rect(ch.grid_btn, bounds).contains(pos) {
                 self.enter_overview();
             }
             return;

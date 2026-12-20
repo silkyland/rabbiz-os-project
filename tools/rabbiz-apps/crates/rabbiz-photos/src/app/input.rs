@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use de_api::{Point, Rect, Size};
 use rabbiz_app_kit::widgets::{self, DialogLayout};
-use rabbiz_app_kit::{AppEvent, AppFrame, TextInputCtl};
+use rabbiz_app_kit::{ui, AppEvent, AppFrame, TextInputCtl};
 
 use crate::layout;
 use crate::viewer;
@@ -47,16 +47,17 @@ impl PhotosApp {
         if self.touch.is_some() || self.button_touch_id.is_some() {
             return;
         }
+        let bounds = Size::new(self.cur_w.max(1), self.cur_h.max(1));
         match self.screen {
             Screen::Grid => {
-                if header_action_rect(self.cur_w).contains(pos) {
+                if ui::hit_rect(header_action_rect(self.cur_w), bounds).contains(pos) {
                     self.button_touch_id = Some(id);
                     self.refresh_pressed = true;
                     return;
                 }
                 if self.photos.is_empty() {
                     let area = Rect::new(0, self.view_top, self.cur_w, self.view_h);
-                    if rescan_rect(area).contains(pos) {
+                    if ui::hit_rect(rescan_rect(area), bounds).contains(pos) {
                         self.button_touch_id = Some(id);
                         self.rescan_pressed = true;
                         return;
@@ -82,20 +83,23 @@ impl PhotosApp {
                 // Hidden chrome isn't tappable — those taps toggle it back.
                 if self.chrome_vis {
                     let vc = viewer_chrome(self.cur_w, self.cur_h, self.viewer_rise());
-                    if vc.back.contains(pos) {
-                        self.button_touch_id = Some(id);
-                        self.back_pressed = true;
-                        return;
-                    }
-                    if vc.info.contains(pos) {
-                        self.button_touch_id = Some(id);
-                        self.info_pressed = true;
-                        return;
-                    }
-                    if vc.delete.contains(pos) {
-                        self.button_touch_id = Some(id);
-                        self.delete_pressed = true;
-                        return;
+                    match ui::hit_nearest(&[vc.back, vc.info, vc.delete], pos, bounds) {
+                        Some(0) => {
+                            self.button_touch_id = Some(id);
+                            self.back_pressed = true;
+                            return;
+                        }
+                        Some(1) => {
+                            self.button_touch_id = Some(id);
+                            self.info_pressed = true;
+                            return;
+                        }
+                        Some(2) => {
+                            self.button_touch_id = Some(id);
+                            self.delete_pressed = true;
+                            return;
+                        }
+                        _ => {}
                     }
                 }
                 self.touch = Some(self.new_touch(id, pos));
@@ -193,17 +197,18 @@ impl PhotosApp {
             }
             return;
         }
+        let bounds = Size::new(self.cur_w.max(1), self.cur_h.max(1));
         if self.back_pressed {
             self.back_pressed = false;
             let chrome = viewer_chrome(self.cur_w, self.cur_h, self.viewer_rise());
-            if chrome.back.contains(pos) {
+            if ui::hit_nearest(&[chrome.back, chrome.info, chrome.delete], pos, bounds) == Some(0) {
                 self.close_viewer();
             }
             return;
         }
         if self.refresh_pressed {
             self.refresh_pressed = false;
-            if header_action_rect(self.cur_w).contains(pos) {
+            if ui::hit_rect(header_action_rect(self.cur_w), bounds).contains(pos) {
                 self.rescan();
                 self.set_toast("Library updated");
             }
@@ -212,7 +217,7 @@ impl PhotosApp {
         if self.rescan_pressed {
             self.rescan_pressed = false;
             let area = Rect::new(0, self.view_top, self.cur_w, self.view_h);
-            if rescan_rect(area).contains(pos) {
+            if ui::hit_rect(rescan_rect(area), bounds).contains(pos) {
                 self.rescan();
                 self.set_toast("Library updated");
             }
@@ -220,7 +225,7 @@ impl PhotosApp {
         }
         let chrome = viewer_chrome(self.cur_w, self.cur_h, self.viewer_rise());
         if std::mem::take(&mut self.info_pressed) {
-            if chrome.info.contains(pos) {
+            if ui::hit_nearest(&[chrome.back, chrome.info, chrome.delete], pos, bounds) == Some(1) {
                 self.show_info = !self.show_info;
                 if self.show_info && self.info_dimensions.is_none() {
                     self.info_dimensions = self
@@ -232,7 +237,7 @@ impl PhotosApp {
             return;
         }
         if std::mem::take(&mut self.delete_pressed) {
-            if chrome.delete.contains(pos) {
+            if ui::hit_nearest(&[chrome.back, chrome.info, chrome.delete], pos, bounds) == Some(2) {
                 self.del_dialog = true;
             }
             return;

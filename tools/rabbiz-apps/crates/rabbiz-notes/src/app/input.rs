@@ -1,4 +1,4 @@
-use rabbiz_app_kit::widgets::{SearchHit, SearchPill};
+use rabbiz_app_kit::widgets::{SearchHit, SearchPill, TopAppBar, TopBarHit};
 use rabbiz_app_kit::{AppFrame, Point, TextInputCtl};
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose;
 
@@ -151,9 +151,13 @@ impl NotesApp {
         };
         match self.focus {
             Focus::Editor => {
-                if g.back.contains(pos) {
+                if TopAppBar::hit_expanded(g.bar, g.size, pos, true, true)
+                    == Some(TopBarHit::Back)
+                {
                     self.pressed = Some(Hit::Back);
-                } else if g.del.contains(pos) {
+                } else if TopAppBar::hit_expanded(g.bar, g.size, pos, true, true)
+                    == Some(TopBarHit::Action)
+                {
                     self.pressed = Some(Hit::Delete);
                 } else if g.edit_vp.contains(pos) {
                     if !self.editor_text_focused {

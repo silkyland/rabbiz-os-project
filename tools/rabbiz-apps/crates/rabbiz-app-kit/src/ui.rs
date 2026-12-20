@@ -1,8 +1,11 @@
 //! Material Design 3 drawing & layout primitives on `de_paint::Canvas`.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use de_api::{Point, Rect, Size};
+use de_config::device_profile::DeviceProfile;
+use de_design::metrics::Metrics;
 use de_design::motion::{Bezier, FormFactor, bezier_eval};
 use de_design::tokens::{self, Theme};
 use de_paint::{Canvas, text};
@@ -21,6 +24,251 @@ pub fn display_metrics(size: Size, form_factor: FormFactor) -> de_design::metric
 #[must_use]
 pub fn hit_target(rect: Rect, size: Size, form_factor: FormFactor) -> Rect {
     display_metrics(size, form_factor).hit_target(rect, size)
+}
+
+/// Density-aware metrics for a caller that already knows the panel density.
+#[must_use]
+pub fn display_metrics_with_density(
+    size: Size,
+    form_factor: FormFactor,
+    density_dpi: u16,
+) -> Metrics {
+    Metrics::for_display_with_density(size, form_factor, density_dpi)
+}
+
+/// Installed device profile (form factor, density) loaded once per process
+/// from the same source as the shell: `RABBIZ_DE_DEVICE_PROFILE`, then
+/// `/etc/rabbiz-de/device.toml`, then the handset defaults.
+fn device() -> (FormFactor, u16) {
+    static DEVICE: OnceLock<(FormFactor, u16)> = OnceLock::new();
+    *DEVICE.get_or_init(|| {
+        let profile = DeviceProfile::load().unwrap_or_default();
+        (
+            FormFactor::from_profile_name(&profile.display.form_factor),
+            profile.display.density_dpi,
+        )
+    })
+}
+
+/// Metrics for the installed display profile (real dp touch targets).
+#[must_use]
+pub fn device_metrics(size: Size) -> Metrics {
+    let (form_factor, density_dpi) = device();
+    display_metrics_with_density(size, form_factor, density_dpi)
+}
+
+/// Minimum touch target in px for the installed display profile.
+#[must_use]
+pub fn minimum_target(bounds: Size) -> i32 {
+    device_metrics(bounds).minimum_target
+}
+
+/// Expand a drawn control into its centered 48 dp hit target for the
+/// installed display profile, clamped to `bounds`.
+#[must_use]
+pub fn hit_rect(visual: Rect, bounds: Size) -> Rect {
+    device_metrics(bounds).hit_target(visual, bounds)
+}
+
+/// Pure [`hit_rect`] with an explicit panel density (tests/tools).
+#[must_use]
+pub fn hit_rect_with_density(
+    visual: Rect,
+    bounds: Size,
+    form_factor: FormFactor,
+    density_dpi: u16,
+) -> Rect {
+    display_metrics_with_density(bounds, form_factor, density_dpi).hit_target(visual, bounds)
+}
+
+/// Resolve a touch among visual rects: expand each to the installed
+/// profile's minimum target, then pick the visual whose centre is nearest
+/// the touch (AOSP behaviour). Returns `None` when no expanded target
+/// contains `pos`.
+#[must_use]
+pub fn hit_nearest(visuals: &[Rect], pos: Point, bounds: Size) -> Option<usize> {
+    let metrics = device_metrics(bounds);
+    hit_nearest_with_metrics(visuals, pos, bounds, metrics)
+}
+
+/// Pure [`hit_nearest`] with an explicit density (tests/tools).
+#[must_use]
+pub fn hit_nearest_with_density(
+    visuals: &[Rect],
+    pos: Point,
+    bounds: Size,
+    form_factor: FormFactor,
+    density_dpi: u16,
+) -> Option<usize> {
+    let metrics = display_metrics_with_density(bounds, form_factor, density_dpi);
+    hit_nearest_with_metrics(visuals, pos, bounds, metrics)
+}
+
+/// Resolve a touch among dense chip/pill cells laid out in a row or grid.
+/// The group's bounding box is expanded to the minimum target; every point
+/// inside it (including the gaps between cells) goes to the nearest visual
+/// centre, so there is no dead zone and no double hit.
+#[must_use]
+pub fn hit_cells(visuals: &[Rect], pos: Point, bounds: Size) -> Option<usize> {
+    let metrics = device_metrics(bounds);
+    hit_cells_with_metrics(visuals, pos, bounds, metrics)
+}
+
+/// Pure [`hit_cells`] with an explicit panel density (tests/tools).
+#[must_use]
+pub fn hit_cells_with_density(
+    visuals: &[Rect],
+    pos: Point,
+    bounds: Size,
+    form_factor: FormFactor,
+    density_dpi: u16,
+) -> Option<usize> {
+    let metrics = display_metrics_with_density(bounds, form_factor, density_dpi);
+    hit_cells_with_metrics(visuals, pos, bounds, metrics)
+}
+
+/// Pure [`hit_cells`] with explicit metrics (used by app model hit tests).
+///
+/// Cells are clustered into neighboring groups first (expanded targets that
+/// overlap or visuals within 16 px of each other) so separate chip/pill
+/// blocks in different cards never merge into one giant hit region.
+#[must_use]
+pub fn hit_cells_with_metrics(
+    visuals: &[Rect],
+    pos: Point,
+    bounds: Size,
+    metrics: Metrics,
+) -> Option<usize> {
+    const MAX_VISUAL_GAP: i32 = 16;
+    let n = visuals.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let targets: Vec<Rect> = visuals
+        .iter()
+        .map(|v| {
+            if v.is_empty() {
+                Rect::new(0, 0, 0, 0)
+            } else {
+                metrics.hit_target(*v, bounds)
+            }
+        })
+        .collect();
+    for i in 0..n {
+        if visuals[i].is_empty() {
+            continue;
+        }
+        for j in (i + 1)..n {
+            if visuals[j].is_empty() {
+                continue;
+            }
+            let overlap = targets[i].x < targets[j].right()
+                && targets[j].x < targets[i].right()
+                && targets[i].y < targets[j].bottom()
+                && targets[j].y < targets[i].bottom();
+            let dx = (visuals[i].x - visuals[j].right()).max(visuals[j].x - visuals[i].right()).max(0);
+            let dy = (visuals[i].y - visuals[j].bottom()).max(visuals[j].y - visuals[i].bottom()).max(0);
+            let close = dx <= MAX_VISUAL_GAP && dy <= MAX_VISUAL_GAP;
+            if overlap || close {
+                let a = find(&mut parent, i);
+                let b = find(&mut parent, j);
+                if a != b {
+                    parent[b] = a;
+                }
+            }
+        }
+    }
+    let mut best: Option<(usize, i64)> = None;
+    let px = i64::from(pos.x) * 2;
+    let py = i64::from(pos.y) * 2;
+    for root in 0..n {
+        if find(&mut parent, root) != root {
+            continue;
+        }
+        let members: Vec<usize> = (0..n)
+            .filter(|&i| !visuals[i].is_empty() && find(&mut parent, i) == root)
+            .collect();
+        let Some(&first) = members.first() else {
+            continue;
+        };
+        let (mut x0, mut y0, mut x1, mut y1) = (
+            visuals[first].x,
+            visuals[first].y,
+            visuals[first].right(),
+            visuals[first].bottom(),
+        );
+        for &i in &members[1..] {
+            x0 = x0.min(visuals[i].x);
+            y0 = y0.min(visuals[i].y);
+            x1 = x1.max(visuals[i].right());
+            y1 = y1.max(visuals[i].bottom());
+        }
+        let group = Rect::new(x0, y0, x1 - x0, y1 - y0);
+        if !metrics.hit_target(group, bounds).contains(pos) {
+            continue;
+        }
+        for &i in &members {
+            let v = visuals[i];
+            let cx = i64::from(v.x) * 2 + i64::from(v.w);
+            let cy = i64::from(v.y) * 2 + i64::from(v.h);
+            let d = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+            if best.map_or(true, |(_, bd)| d < bd) {
+                best = Some((i, d));
+            }
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+fn nearest_centre(visuals: &[Rect], pos: Point) -> Option<usize> {
+    let mut best: Option<(usize, i64)> = None;
+    let px = i64::from(pos.x) * 2;
+    let py = i64::from(pos.y) * 2;
+    for (i, visual) in visuals.iter().enumerate() {
+        if visual.is_empty() {
+            continue;
+        }
+        let cx = i64::from(visual.x) * 2 + i64::from(visual.w);
+        let cy = i64::from(visual.y) * 2 + i64::from(visual.h);
+        let d = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+        if best.map_or(true, |(_, bd)| d < bd) {
+            best = Some((i, d));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+/// Pure [`hit_nearest`] with explicit metrics (used by app model hit tests).
+#[must_use]
+pub fn hit_nearest_with_metrics(
+    visuals: &[Rect],
+    pos: Point,
+    bounds: Size,
+    metrics: Metrics,
+) -> Option<usize> {
+    let mut best: Option<(usize, i64)> = None;
+    for (i, visual) in visuals.iter().enumerate() {
+        let target = metrics.hit_target(*visual, bounds);
+        if !target.contains(pos) {
+            continue;
+        }
+        // Compare doubled coordinates to stay in integers; nearest visual
+        // centre wins when expanded targets overlap.
+        let cx = i64::from(visual.x) * 2 + i64::from(visual.w);
+        let cy = i64::from(visual.y) * 2 + i64::from(visual.h);
+        let px = i64::from(pos.x) * 2;
+        let py = i64::from(pos.y) * 2;
+        let d = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+        if best.map_or(true, |(_, bd)| d < bd) {
+            best = Some((i, d));
+        }
+    }
+    best.map(|(i, _)| i)
 }
 
 #[must_use]
@@ -427,5 +675,118 @@ mod tests {
         );
         assert_eq!(tablet.w, 72);
         assert_eq!(tablet.h, 72);
+    }
+
+    #[test]
+    fn density_280_gives_84px_target_and_unknown_density_keeps_legacy_sizes() {
+        let a21s = display_metrics_with_density(Size::new(720, 1600), FormFactor::Handset, 280);
+        assert_eq!(a21s.minimum_target, 84);
+        assert_eq!(a21s.dp(48.0), 84);
+
+        let phone = display_metrics_with_density(Size::new(720, 1600), FormFactor::Handset, 0);
+        assert_eq!(phone.minimum_target, 48);
+        assert_eq!(phone, display_metrics(Size::new(720, 1600), FormFactor::Handset));
+
+        let tablet = display_metrics_with_density(Size::new(1600, 2560), FormFactor::Tablet, 0);
+        assert_eq!(tablet.minimum_target, 72);
+        assert_eq!(
+            tablet,
+            display_metrics(Size::new(1600, 2560), FormFactor::Tablet)
+        );
+    }
+
+    #[test]
+    fn hit_rect_expands_48px_control_to_84px_at_280dpi() {
+        let visual = Rect::new(100, 100, 48, 48);
+        let bounds = Size::new(720, 1600);
+        let hit = hit_rect_with_density(visual, bounds, FormFactor::Handset, 280);
+        assert_eq!(hit, Rect::new(82, 82, 84, 84));
+        assert!(hit.contains(Point::new(100, 88)), "12 px above visual top");
+        // Unknown density keeps the drawn 48 px control untouched.
+        assert_eq!(
+            hit_rect_with_density(visual, bounds, FormFactor::Handset, 0),
+            visual
+        );
+    }
+
+    #[test]
+    fn hit_nearest_expands_pills_and_resolves_overlap_by_nearest_centre() {
+        let bounds = Size::new(720, 1600);
+        let pills = [Rect::new(100, 200, 150, 48), Rect::new(260, 200, 150, 48)];
+        let first_center = pills[0].center();
+        // 15 px above the visual centre still selects the pill; 12 px above
+        // the visual top needs the 84 px target from 280 dpi.
+        assert_eq!(
+            hit_cells_with_density(&pills, Point::new(first_center.x, first_center.y - 15), bounds, FormFactor::Handset, 280),
+            Some(0)
+        );
+        assert_eq!(
+            hit_cells_with_density(&pills, Point::new(first_center.x, pills[0].y - 12), bounds, FormFactor::Handset, 280),
+            Some(0)
+        );
+        assert_eq!(
+            hit_cells_with_density(&pills, Point::new(first_center.x, pills[0].y - 12), bounds, FormFactor::Handset, 0),
+            None
+        );
+        // Gap between the pills is 10 px (x 250..260). The group box covers
+        // it and the nearer visual centre wins (centres at 175 and 335).
+        assert_eq!(
+            hit_cells_with_density(&pills, Point::new(252, 224), bounds, FormFactor::Handset, 280),
+            Some(0)
+        );
+        assert_eq!(
+            hit_cells_with_density(&pills, Point::new(258, 224), bounds, FormFactor::Handset, 280),
+            Some(1)
+        );
+        // Midpoint is an exact tie: deterministic first-match order.
+        assert_eq!(
+            hit_cells_with_density(&pills, Point::new(255, 224), bounds, FormFactor::Handset, 280),
+            Some(0)
+        );
+        // Outside the group box stays dead.
+        assert_eq!(
+            hit_cells_with_density(&pills, Point::new(600, 224), bounds, FormFactor::Handset, 280),
+            None
+        );
+        // hit_nearest only accepts points inside an expanded target.
+        let close = [Rect::new(100, 300, 48, 48), Rect::new(160, 300, 48, 48)];
+        assert_eq!(
+            hit_nearest_with_density(&close, Point::new(104, 324), bounds, FormFactor::Handset, 280),
+            Some(0)
+        );
+        assert_eq!(
+            hit_nearest_with_density(&close, Point::new(156, 324), bounds, FormFactor::Handset, 280),
+            Some(1)
+        );
+        assert_eq!(
+            hit_nearest_with_density(&close, Point::new(130, 324), bounds, FormFactor::Handset, 280),
+            Some(0)
+        );
+        assert_eq!(
+            hit_nearest_with_density(&close, Point::new(300, 324), bounds, FormFactor::Handset, 280),
+            None
+        );
+    }
+
+    #[test]
+    fn device_profile_env_override_is_loaded_once_per_process() {
+        let path = std::env::temp_dir().join(format!(
+            "rabbiz-app-kit-device-{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(&path, "[display]\nform_factor = \"handset\"\ndensity_dpi = 280\n")
+            .expect("temp device profile");
+        let old = std::env::var_os("RABBIZ_DE_DEVICE_PROFILE");
+        std::env::set_var("RABBIZ_DE_DEVICE_PROFILE", &path);
+        let metrics = device_metrics(Size::new(720, 1600));
+        let hit = hit_rect(Rect::new(100, 100, 48, 48), Size::new(720, 1600));
+        match old {
+            Some(v) => std::env::set_var("RABBIZ_DE_DEVICE_PROFILE", v),
+            None => std::env::remove_var("RABBIZ_DE_DEVICE_PROFILE"),
+        }
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(metrics.minimum_target, 84);
+        assert_eq!(metrics.density, 1.75);
+        assert_eq!(hit, Rect::new(82, 82, 84, 84));
     }
 }

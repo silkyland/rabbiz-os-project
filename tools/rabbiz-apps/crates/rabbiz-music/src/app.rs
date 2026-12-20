@@ -327,9 +327,12 @@ impl MusicApp {
     // ---------------- hit testing ------------------------------------------
 
     fn hit_at(&self, w: i32, h: i32, pos: Point) -> Option<Hit> {
+        let bounds = Size::new(w, h);
         if self.player_open {
             let g = self.player_geom(w, h);
-            if g.collapse.contains(pos) {
+            if TopAppBar::hit_expanded(g.bar, bounds, pos, true, false)
+                == Some(widgets::TopBarHit::Back)
+            {
                 return Some(Hit::CollapsePlayer);
             }
             if g.seek_lane.contains(pos) {
@@ -374,12 +377,12 @@ impl MusicApp {
             }
             return None; // inside list but past the last row → scroll drag only
         }
-        for (i, r) in self.chip_rects.iter().enumerate() {
-            if r.contains(pos) {
-                return Some(Hit::Chip(Scope::ALL[i.min(Scope::ALL.len() - 1)]));
-            }
+        if let Some(i) = widgets::chips_hit(&self.chip_rects, pos, bounds) {
+            return Some(Hit::Chip(Scope::ALL[i.min(Scope::ALL.len() - 1)]));
         }
-        if l.rescan.contains(pos) {
+        if TopAppBar::hit_expanded(l.bar, bounds, pos, false, true)
+            == Some(widgets::TopBarHit::Action)
+        {
             return Some(Hit::Rescan);
         }
         if l.empty_btn.is_some_and(|r| r.contains(pos)) {

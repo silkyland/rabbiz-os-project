@@ -385,10 +385,10 @@ impl SettingsApp {
             };
         }
         let (rows, _) = self.placed();
-        rows.iter()
-            .rev()
-            .find(|p| p.rect.contains(pos))
-            .map_or(Hit::None, |p| p.hit)
+        // Pills are dense (58 px pitch) so their touch targets expand to the
+        // device's minimum and resolve overlaps by nearest centre.
+        let metrics = ui::device_metrics(self.size);
+        model::hit_placed(&rows, pos, self.size, metrics)
     }
 
     fn viewport_h(&self) -> i32 {

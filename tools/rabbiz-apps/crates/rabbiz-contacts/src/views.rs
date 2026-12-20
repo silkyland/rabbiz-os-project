@@ -23,15 +23,6 @@ pub(crate) const EMAIL_ROW_H: i32 = 76;
 /// First-paint stagger budget (wall-clock; no Tick needed — see
 /// `stagger_offset`). Matches notes' intro feel.
 const INTRO_TOTAL_MS: f32 = STAGGER_MAX as f32 * STAGGER_MS as f32 + 200.0;
-const MIN_TOUCH_TARGET: i32 = 48;
-
-/// Keep compact controls visually compact while giving their hit regions the
-/// platform's minimum touch size.
-fn min_touch_target(rect: Rect) -> Rect {
-    let w = rect.w.max(MIN_TOUCH_TARGET);
-    let h = rect.h.max(MIN_TOUCH_TARGET);
-    Rect::new(rect.x - (w - rect.w) / 2, rect.y - (h - rect.h) / 2, w, h)
-}
 
 // ---- Layout structs (computed identically for render and hit-test) ----
 
@@ -420,13 +411,14 @@ impl ContactsApp {
     }
 
     fn list_hit(&self, w: i32, h: i32, pos: Point) -> Option<Hit> {
+        let bounds = Size::new(w, h);
         let g = self.list_geom(w, h);
         let search = g.search;
         if search.contains(pos) {
             let clear_glyph = Rect::new(search.x + search.w - 46, search.y + 14, 30, 30);
             if !self.search.text.is_empty()
                 // Keep the X glyph visually compact; expand only its hit area.
-                && min_touch_target(clear_glyph).contains(pos)
+                && kit_ui::hit_rect(clear_glyph, bounds).contains(pos)
             {
                 return Some(Hit::SearchClear);
             }
@@ -474,18 +466,13 @@ impl ContactsApp {
     }
 
     fn detail_hit(&self, w: i32, h: i32, pos: Point) -> Option<Hit> {
+        let bounds = Size::new(w, h);
         let g = self.detail_geom(w, h);
-        if g.back.contains(pos) {
-            return Some(Hit::Back);
-        }
-        if g.edit.contains(pos) {
-            return Some(Hit::Edit);
-        }
-        if g.del.contains(pos) {
-            return Some(Hit::Delete);
-        }
-        if g.fav.contains(pos) {
-            return Some(Hit::FavToggle);
+        // Top-bar actions are 48 px tall; expand to the touch target and let
+        // the nearest visual centre win where targets overlap.
+        let top_bar = [g.back, g.edit, g.del, g.fav];
+        if let Some(i) = kit_ui::hit_nearest(&top_bar, pos, bounds) {
+            return Some([Hit::Back, Hit::Edit, Hit::Delete, Hit::FavToggle][i]);
         }
         // Fixed call/message bar (bottom of screen, above gesture area).
         if g.call.contains(pos) {
@@ -543,8 +530,9 @@ impl ContactsApp {
     }
 
     fn form_hit(&self, w: i32, h: i32, pos: Point) -> Option<Hit> {
+        let bounds = Size::new(w, h);
         let g = self.form_geom(w, h);
-        if g.back.contains(pos) {
+        if kit_ui::hit_rect(g.back, bounds).contains(pos) {
             return Some(Hit::Cancel);
         }
         if save_bar(w, h).contains(pos) {
@@ -570,7 +558,7 @@ impl ContactsApp {
                     remove,
                     ..
                 } => {
-                    if min_touch_target(shift(remove)).contains(pos) {
+                    if kit_ui::hit_rect(shift(remove), bounds).contains(pos) {
                         return Some(Hit::RemovePhone(idx));
                     }
                     if shift(number).contains(pos) {
@@ -592,7 +580,7 @@ impl ContactsApp {
                     remove,
                     ..
                 } => {
-                    if min_touch_target(shift(remove)).contains(pos) {
+                    if kit_ui::hit_rect(shift(remove), bounds).contains(pos) {
                         return Some(Hit::RemoveEmail(idx));
                     }
                     if shift(address).contains(pos) {

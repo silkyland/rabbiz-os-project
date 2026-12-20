@@ -1,6 +1,7 @@
 //! Reusable Material Design 3 widgets built on `crate::ui` and `de_paint::Canvas`.
 
 use de_api::{Pixels, Point, Rect, Size};
+use de_design::motion::FormFactor;
 use de_design::tokens::{self, Theme};
 use de_paint::{Canvas, text};
 
@@ -108,6 +109,20 @@ impl TopAppBar {
         )
     }
 
+    /// Expanded touch target for the back button (48 dp at the installed
+    /// display density, clamped to `bounds`). Drawing still uses
+    /// [`Self::back_rect`].
+    #[must_use]
+    pub fn back_hit_rect(bar: Rect, bounds: Size) -> Rect {
+        ui::hit_rect(Self::back_rect(bar), bounds)
+    }
+
+    /// Expanded touch target for the trailing action.
+    #[must_use]
+    pub fn action_hit_rect(bar: Rect, bounds: Size) -> Rect {
+        ui::hit_rect(Self::action_rect(bar), bounds)
+    }
+
     pub fn render(
         c: &mut Canvas,
         bar: Rect,
@@ -161,6 +176,8 @@ impl TopAppBar {
         draw_single_line_vcenter(c, title, &ui::styled(26.0, 600, theme.text), title_rect);
     }
 
+    /// Visual-rect hit test kept for existing callers/tests. Input handlers
+    /// use [`Self::hit_expanded`] so the 48 dp touch target applies.
     #[must_use]
     pub fn hit(bar: Rect, p: Point, has_back: bool, has_action: bool) -> Option<TopBarHit> {
         if has_back && Self::back_rect(bar).contains(p) {
@@ -170,6 +187,60 @@ impl TopAppBar {
             return Some(TopBarHit::Action);
         }
         None
+    }
+
+    /// Hit-test back/action against expanded 48 dp targets; when the two
+    /// targets overlap the nearer visual centre wins.
+    #[must_use]
+    pub fn hit_expanded(
+        bar: Rect,
+        bounds: Size,
+        p: Point,
+        has_back: bool,
+        has_action: bool,
+    ) -> Option<TopBarHit> {
+        Self::hit_expanded_with(bar, p, has_back, has_action, |visuals, pos| {
+            ui::hit_nearest(visuals, pos, bounds)
+        })
+    }
+
+    /// Pure [`Self::hit_expanded`] with an explicit panel density.
+    #[must_use]
+    pub fn hit_expanded_with_density(
+        bar: Rect,
+        bounds: Size,
+        p: Point,
+        has_back: bool,
+        has_action: bool,
+        form_factor: FormFactor,
+        density_dpi: u16,
+    ) -> Option<TopBarHit> {
+        Self::hit_expanded_with(bar, p, has_back, has_action, |visuals, pos| {
+            ui::hit_nearest_with_density(visuals, pos, bounds, form_factor, density_dpi)
+        })
+    }
+
+    fn hit_expanded_with(
+        bar: Rect,
+        p: Point,
+        has_back: bool,
+        has_action: bool,
+        resolve: impl FnOnce(&[Rect], Point) -> Option<usize>,
+    ) -> Option<TopBarHit> {
+        let mut visuals = [Rect::new(0, 0, 0, 0); 2];
+        let mut kinds = [TopBarHit::Back; 2];
+        let mut n = 0;
+        if has_back {
+            visuals[n] = Self::back_rect(bar);
+            kinds[n] = TopBarHit::Back;
+            n += 1;
+        }
+        if has_action {
+            visuals[n] = Self::action_rect(bar);
+            kinds[n] = TopBarHit::Action;
+            n += 1;
+        }
+        resolve(&visuals[..n], p).map(|i| kinds[i])
     }
 }
 
@@ -903,6 +974,32 @@ pub fn chips_layout(t: &Theme, x: i32, y: i32, items: &[(&str, bool)], gap: i32)
     rects
 }
 
+/// Hit index for chip/row rects: each is expanded to the installed display
+/// profile's minimum touch target and overlaps resolve to the nearest visual
+/// centre, so adjacent chips have no dead zone and no double hit.
+#[must_use]
+pub fn chips_hit(rects: &[Rect], pos: Point, bounds: Size) -> Option<usize> {
+    ui::hit_cells(rects, pos, bounds)
+}
+
+/// Pure [`chips_hit`] with an explicit panel density (tests/tools).
+#[must_use]
+pub fn chips_hit_with_density(
+    rects: &[Rect],
+    pos: Point,
+    bounds: Size,
+    form_factor: FormFactor,
+    density_dpi: u16,
+) -> Option<usize> {
+    ui::hit_cells_with_density(rects, pos, bounds, form_factor, density_dpi)
+}
+
+/// Single chip/row tap against its expanded touch target.
+#[must_use]
+pub fn chip_hit(rect: Rect, pos: Point, bounds: Size) -> bool {
+    ui::hit_rect(rect, bounds).contains(pos)
+}
+
 /// Render a horizontal chip group; returns the chip rects in `items` order
 /// for hit-testing.
 pub fn chips_row(
@@ -1020,6 +1117,8 @@ pub fn segmented_hit(bar: Rect, p: Point, count: usize) -> Option<usize> {
 /// Geometry produced by [`dialog_layout`] (and returned by [`dialog`]):
 /// card + right-aligned action rects in label order for hit-testing.
 pub struct DialogLayout {
+    /// Screen bounds the dialog was laid out for (used for hit expansion).
+    pub bounds: Size,
     /// The centered surface1 card.
     pub card: Rect,
     /// One 48 px-tall button rect per action label, in the same order.
@@ -1059,6 +1158,7 @@ pub fn dialog_layout(size: Size, body: &[&str], actions: &[&str]) -> DialogLayou
         right = r.x - 8;
     }
     DialogLayout {
+        bounds: size,
         card,
         actions: rects,
     }
@@ -1123,10 +1223,23 @@ pub fn dialog(
     layout
 }
 
-/// Action index under `p`, or `None` when the point hits no button.
+/// Action index under `p`, or `None` when the point hits no button. Each
+/// action's 48 px visual expands to the 48 dp target; overlapping targets
+/// resolve to the nearest visual centre.
 #[must_use]
 pub fn dialog_action_at(layout: &DialogLayout, p: Point) -> Option<usize> {
-    layout.actions.iter().position(|r| r.contains(p))
+    ui::hit_nearest(&layout.actions, p, layout.bounds)
+}
+
+/// Pure [`dialog_action_at`] with an explicit panel density (tests/tools).
+#[must_use]
+pub fn dialog_action_at_with_density(
+    layout: &DialogLayout,
+    p: Point,
+    form_factor: FormFactor,
+    density_dpi: u16,
+) -> Option<usize> {
+    ui::hit_nearest_with_density(&layout.actions, p, layout.bounds, form_factor, density_dpi)
 }
 
 /// `true` when `p` is inside `size` but outside the dialog card — the
@@ -1142,6 +1255,204 @@ mod tests {
 
     fn has_nonzero_pixels(c: &Canvas) -> bool {
         c.pixmap().data().iter().any(|&b| b != 0)
+    }
+
+    #[test]
+    fn top_app_bar_expanded_hit_accepts_tap_outside_visual_and_picks_nearest() {
+        let size = Size::new(720, 1600);
+        let bar = TopAppBar::layout(size, ui::TOP_SAFE);
+        let back = TopAppBar::back_rect(bar);
+
+        // 12 px above the 48 px back visual is inside the 84 px target at
+        // 280 dpi and still activates Back; at unknown density it is outside.
+        let above = Point::new(back.x + back.w / 2, back.y - 12);
+        assert_eq!(
+            TopAppBar::hit_expanded_with_density(
+                bar,
+                size,
+                above,
+                true,
+                true,
+                FormFactor::Handset,
+                280
+            ),
+            Some(TopBarHit::Back)
+        );
+        assert_eq!(
+            TopAppBar::hit_expanded_with_density(
+                bar,
+                size,
+                above,
+                true,
+                true,
+                FormFactor::Handset,
+                0
+            ),
+            None
+        );
+        // Outside the expanded target too.
+        let far_above = Point::new(back.x + back.w / 2, back.y - 30);
+        assert_eq!(
+            TopAppBar::hit_expanded_with_density(
+                bar,
+                size,
+                far_above,
+                true,
+                true,
+                FormFactor::Handset,
+                280
+            ),
+            None
+        );
+
+        // Narrow bar: the two 84 px targets overlap; the nearer visual
+        // centre wins.
+        let narrow = Size::new(96, 1600);
+        let narrow_bar = TopAppBar::layout(narrow, ui::TOP_SAFE);
+        let b = TopAppBar::back_rect(narrow_bar).center();
+        let a = TopAppBar::action_rect(narrow_bar).center();
+        assert!(b.x < a.x);
+        let mid = Point::new((b.x + a.x) / 2, b.y);
+        let near_back = Point::new(b.x + (a.x - b.x) / 3, b.y);
+        let near_action = Point::new(b.x + (a.x - b.x) * 2 / 3, b.y);
+        assert_eq!(
+            TopAppBar::hit_expanded_with_density(
+                narrow_bar,
+                narrow,
+                near_back,
+                true,
+                true,
+                FormFactor::Handset,
+                280
+            ),
+            Some(TopBarHit::Back)
+        );
+        assert_eq!(
+            TopAppBar::hit_expanded_with_density(
+                narrow_bar,
+                narrow,
+                near_action,
+                true,
+                true,
+                FormFactor::Handset,
+                280
+            ),
+            Some(TopBarHit::Action)
+        );
+        // Exact midpoint tie resolves to the first control (back).
+        assert_eq!(
+            TopAppBar::hit_expanded_with_density(
+                narrow_bar,
+                narrow,
+                mid,
+                true,
+                true,
+                FormFactor::Handset,
+                280
+            ),
+            Some(TopBarHit::Back)
+        );
+    }
+
+    #[test]
+    fn dialog_actions_expand_and_resolve_nearest() {
+        let size = Size::new(720, 1600);
+        let layout = dialog_layout(size, &["Delete photo?"], &["Cancel", "Delete"]);
+        let cancel = layout.actions[0];
+        let delete = layout.actions[1];
+        // 12 px above the 48 px Cancel visual hits the expanded target.
+        let above = Point::new(cancel.x + cancel.w / 2, cancel.y - 12);
+        assert_eq!(
+            dialog_action_at_with_density(&layout, above, FormFactor::Handset, 280),
+            Some(0)
+        );
+        assert_eq!(
+            dialog_action_at_with_density(&layout, above, FormFactor::Handset, 0),
+            None
+        );
+        let _ = delete;
+        // Narrow actions: the 84 px targets overlap; nearest visual centre
+        // wins (centres at x=130 and x=200).
+        let narrow = DialogLayout {
+            bounds: size,
+            card: Rect::new(0, 0, 720, 300),
+            actions: vec![Rect::new(100, 100, 60, 48), Rect::new(170, 100, 60, 48)],
+        };
+        assert_eq!(
+            dialog_action_at_with_density(
+                &narrow,
+                Point::new(162, 124),
+                FormFactor::Handset,
+                280
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            dialog_action_at_with_density(
+                &narrow,
+                Point::new(170, 124),
+                FormFactor::Handset,
+                280
+            ),
+            Some(1)
+        );
+        // Outside any expanded action (scrim) stays None.
+        assert_eq!(
+            dialog_action_at_with_density(
+                &layout,
+                Point::new(layout.card.x + 4, layout.card.y + 4),
+                FormFactor::Handset,
+                280
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn chips_hit_expands_and_picks_nearest_pill() {
+        let bounds = Size::new(720, 1600);
+        let chips = [Rect::new(24, 300, 120, CHIP_H), Rect::new(154, 300, 120, CHIP_H)];
+        let first = chips[0].center();
+        assert_eq!(
+            chips_hit_with_density(
+                &chips,
+                Point::new(first.x, first.y - 15),
+                bounds,
+                FormFactor::Handset,
+                280
+            ),
+            Some(0)
+        );
+        // Gap is 10 px (x 144..154); centres at 84 and 214 (mid 149).
+        assert_eq!(
+            chips_hit_with_density(
+                &chips,
+                Point::new(152, first.y),
+                bounds,
+                FormFactor::Handset,
+                280
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            chips_hit_with_density(
+                &chips,
+                Point::new(146, first.y),
+                bounds,
+                FormFactor::Handset,
+                280
+            ),
+            Some(0)
+        );
+        let expanded = ui::hit_rect_with_density(
+            chips[0],
+            bounds,
+            FormFactor::Handset,
+            280,
+        );
+        assert!(expanded.contains(Point::new(first.x, chips[0].y - 12)));
+        assert!(expanded.contains(first));
+        assert!(!expanded.contains(Point::new(first.x, first.y + 120)));
     }
 
     #[test]

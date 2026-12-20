@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use de_api::{Pixels, Point, Rect};
+use de_api::{Pixels, Point, Rect, Size};
 use rabbiz_app_kit::ui;
 use rabbiz_app_kit::{
     AccessibilitySnapshot, AccessibleAction, AccessibleNode, AccessibleRole, AccessibleState,
@@ -209,19 +209,19 @@ pub(super) fn chrome(w: i32, h: i32) -> Chrome {
 }
 
 pub(super) fn nav_hit(ch: Chrome, pos: Point) -> Option<NavBtn> {
-    if ch.prev.contains(pos) {
-        Some(NavBtn::Prev)
-    } else if ch.next.contains(pos) {
-        Some(NavBtn::Next)
-    } else if ch.zminus.contains(pos) {
-        Some(NavBtn::ZoomMinus)
-    } else if ch.zplus.contains(pos) {
-        Some(NavBtn::ZoomPlus)
-    } else if ch.zlabel.contains(pos) {
-        Some(NavBtn::ZoomLabel)
-    } else {
-        None
-    }
+    // Pill buttons are 48 px visuals inside a 64 px pill; expand each to the
+    // display touch target and resolve overlaps by nearest visual centre.
+    let bounds = Size::new(ch.content.w, ch.content.h);
+    let rects = [ch.prev, ch.next, ch.zminus, ch.zplus, ch.zlabel];
+    ui::hit_nearest(&rects, pos, bounds).map(|i| {
+        [
+            NavBtn::Prev,
+            NavBtn::Next,
+            NavBtn::ZoomMinus,
+            NavBtn::ZoomPlus,
+            NavBtn::ZoomLabel,
+        ][i]
+    })
 }
 
 /// Scrollable grid area for the overview screen.
