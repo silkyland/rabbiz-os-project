@@ -22,6 +22,7 @@ use smithay::utils::{Physical, Point, Scale};
 use smithay::wayland::shell::wlr_layer::Layer;
 
 use crate::morph::{Phase, WindowMorph};
+use crate::quick_switch::QuickSwitchPreview;
 use crate::runtime::textures::{
     sync_drag_textures, sync_home_textures, tex_el, tex_el_sized, texture_buffer, upload_any,
 };
@@ -55,6 +56,7 @@ pub(super) struct FrameParts<'a> {
     pub(super) foreground: crate::state::Foreground,
     pub(super) immersive: bool,
     pub(super) morph: &'a mut Option<WindowMorph>,
+    pub(super) quick_switch: &'a mut Option<QuickSwitchPreview>,
     pub(super) home: &'a mut crate::home_ui::HomeUi,
     pub(super) panel: &'a mut crate::panel_ui::PanelUi,
     pub(super) navigation: &'a mut crate::navigation::Navigation,
@@ -198,6 +200,9 @@ where
     let show_app = !transitioning
         && de.foreground == crate::state::Foreground::App
         && de.space.elements().next().is_some();
+    if let Some(preview) = de.quick_switch.as_ref() {
+        push_quick_switch_elements(&mut backdrop, renderer, preview, de.space);
+    }
     if let Some(morph) = de.morph.as_mut() {
         let output = de_api::Rect::new(0, 0, de.output.width as i32, de.output.height as i32);
         push_morph_elements(&mut backdrop, renderer, morph, output, de.now);
@@ -222,7 +227,7 @@ where
         }
     }
     if show_app {
-        push_window_elements(&mut backdrop, renderer, de.space);
+        push_window_elements(&mut backdrop, renderer, de.space, de.quick_switch.as_ref());
     } else if de.layered && de.home.layers_key().is_some() {
         sync_home_textures(renderer, de.home);
         push_home_layers::<R>(
@@ -494,14 +499,21 @@ where
 }
 
 /// Elements of every mapped app window, each preceded by its popups (earlier elements are in front).
+/// Windows owned by the active QuickSwitch preview are skipped here because
+/// `push_quick_switch_elements` draws them as the moving layers instead.
 fn push_window_elements<R: Renderer + ImportAll + ImportMem>(
     elements: &mut Vec<DeElement<R>>,
     renderer: &mut R,
     space: &smithay::desktop::Space<smithay::desktop::Window>,
+    preview: Option<&QuickSwitchPreview>,
 ) where
     R::TextureId: Texture + Clone + 'static,
 {
+    let preview_windows = preview.map(|p| (&p.current, &p.target));
     for window in space.elements().rev() {
+        if crate::quick_switch::is_preview_window(window, preview_windows) {
+            continue;
+        }
         let loc = space
             .element_location(window)
             .unwrap_or_default()
@@ -546,6 +558,71 @@ fn push_layer_elements<R: Renderer + ImportAll + ImportMem>(
             }
         }
     }
+}
+
+/// QuickSwitch preview layers: the real client surfaces (no snapshots) drawn
+/// above the rest of the app stack and below SystemBars, so the status bar and
+/// gesture pill stay on top. Horizontally the layer follows `card_rects`; its
+/// vertical origin stays at the window's normal location so a live surface
+/// does not jump down by the status-bar height.
+fn push_quick_switch_elements<R: Renderer + ImportAll + ImportMem>(
+    elements: &mut Vec<DeElement<R>>,
+    renderer: &mut R,
+    preview: &QuickSwitchPreview,
+    space: &smithay::desktop::Space<smithay::desktop::Window>,
+) where
+    R::TextureId: Texture + Clone + 'static,
+{
+    let cards = preview.cards();
+    let stage_x = preview.gesture.stage.x;
+    // Earlier elements are in front: outgoing (current app) over incoming (target).
+    push_preview_window(
+        elements,
+        renderer,
+        space,
+        &preview.current,
+        cards.outgoing.x - stage_x,
+    );
+    push_preview_window(
+        elements,
+        renderer,
+        space,
+        &preview.target,
+        cards.incoming.x - stage_x,
+    );
+}
+
+fn push_preview_window<R: Renderer + ImportAll + ImportMem>(
+    elements: &mut Vec<DeElement<R>>,
+    renderer: &mut R,
+    space: &smithay::desktop::Space<smithay::desktop::Window>,
+    window: &smithay::desktop::Window,
+    dx: i32,
+) where
+    R::TextureId: Texture + Clone + 'static,
+{
+    let base = space
+        .element_location(window)
+        .unwrap_or_default()
+        .to_physical(1);
+    let loc = Point::<i32, Physical>::from((base.x + dx, base.y));
+    for (popup, offset) in crate::popups::popups_of(window) {
+        elements.extend(render_elements_from_surface_tree::<R, DeElement<R>>(
+            renderer,
+            popup.wl_surface(),
+            loc + offset.to_physical(1),
+            Scale::from(1.0),
+            1.0,
+            Kind::Unspecified,
+        ));
+    }
+    elements.extend(AsRenderElements::<R>::render_elements::<DeElement<R>>(
+        window,
+        renderer,
+        loc,
+        Scale::from(1.0),
+        1.0,
+    ));
 }
 
 fn push_morph_elements<R: Renderer + ImportAll + ImportMem>(

@@ -58,9 +58,10 @@ impl De {
                 dx,
                 dy,
             } => {
-                // Horizontal scrub along the bottom bar is QuickSwitch; don't
-                // hijack it as a vertical home-drag.
-                if dx.abs() > dy.abs() * 1.5 && dy > -24.0 {
+                // Horizontal scrub along the bottom bar is QuickSwitch; never
+                // fall through to the vertical home-drag.
+                if crate::quick_switch::is_horizontal_nav_scrub(dx, dy) {
+                    self.quick_switch_progress(dx, time_ms);
                     return;
                 }
                 if self.foreground == Foreground::Shell && self.nav.current == Screen::Home {
@@ -205,6 +206,7 @@ impl De {
             }
             GestureEvent::NavReleased { dy, vy, paused } => {
                 use de_ui::gestures::{decide_navigation, NavDestination};
+                self.quick_switch_abort();
                 match decide_navigation(dy, vy, self.output.height as f32, paused) {
                     NavDestination::Home if self.panels.shown() => self.panel_close(),
                     NavDestination::Home => {
@@ -306,6 +308,7 @@ impl De {
             }
             GestureEvent::Cancelled => {
                 self.clear_back_feedback();
+                self.quick_switch_cancel(time_ms);
                 self.panel_cancelled();
                 self.home_drag_cancelled();
                 if self.foreground == Foreground::Shell
@@ -327,6 +330,9 @@ impl De {
             GestureEvent::Progress { .. } => return,
         };
         self.clear_back_feedback();
+        if !matches!(g, Gesture::QuickSwitch { .. }) {
+            self.quick_switch_abort();
+        }
         match g {
             Gesture::Home | Gesture::EdgeBack { .. } if self.panels.shown() => self.panel_close(),
             Gesture::Home => {
@@ -338,29 +344,35 @@ impl De {
                 }
             }
             Gesture::QuickSwitch { to_previous } => {
-                crate::haptics::pulse(crate::haptics::HapticKind::QuickSwitch);
-                if !self.panels.shown() {
-                    let windows = self.recent_windows();
-                    if !windows.is_empty() {
-                        let target = if self.foreground == Foreground::App {
-                            if windows.len() >= 2 {
-                                self.capture_topmost();
-                                if to_previous {
-                                    windows[1].clone()
+                // With a live preview, the release springs from the current
+                // offset (commit or cancel); the old hard cut stays as the
+                // no-preview fallback (reduced motion, shell, no snapshot).
+                if !self.quick_switch_finish_release(time_ms) {
+                    crate::haptics::pulse(crate::haptics::HapticKind::QuickSwitch);
+                    if !self.panels.shown() {
+                        let windows = self.recent_windows();
+                        if !windows.is_empty() {
+                            let target = if self.foreground == Foreground::App {
+                                if windows.len() >= 2 {
+                                    self.capture_topmost();
+                                    let index = crate::quick_switch::quick_switch_target_index(
+                                        windows.len(),
+                                        to_previous,
+                                    )
+                                    .unwrap_or(0);
+                                    windows[index].clone()
                                 } else {
-                                    windows[windows.len() - 1].clone()
+                                    windows[0].clone()
                                 }
-                            } else {
+                            } else if to_previous {
                                 windows[0].clone()
-                            }
-                        } else if to_previous {
-                            windows[0].clone()
-                        } else {
-                            windows[windows.len() - 1].clone()
-                        };
-                        self.morph = None;
-                        self.launch.cancel();
-                        self.show_app_window(&target);
+                            } else {
+                                windows[windows.len() - 1].clone()
+                            };
+                            self.morph = None;
+                            self.launch.cancel();
+                            self.show_app_window(&target);
+                        }
                     }
                 }
             }

@@ -127,6 +127,7 @@ impl Run {
             self.de.shell_dirty = true;
         }
         self.de.advance_morph(t0);
+        self.de.advance_quick_switch(t0);
         self.de.advance_home(t0);
         self.de.advance_press(t0);
         self.de.advance_recents_fade(t0);
@@ -335,6 +336,7 @@ impl Run {
             foreground,
             immersive,
             morph,
+            quick_switch,
             home_ui,
             panels,
             navigation,
@@ -369,6 +371,7 @@ impl Run {
             foreground: *foreground,
             immersive: *immersive,
             morph,
+            quick_switch,
             home: home_ui,
             panel: panels,
             navigation,

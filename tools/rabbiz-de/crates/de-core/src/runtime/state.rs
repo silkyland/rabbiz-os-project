@@ -288,6 +288,8 @@ pub struct De {
     /// desktop-id → spawn → first toplevel bookkeeping + timeout.
     pub launch: crate::launch::LaunchTracker,
     pub(crate) morph: Option<crate::morph::WindowMorph>,
+    /// Finger-tracked QuickSwitch preview (horizontal nav-bar scrub).
+    pub(crate) quick_switch: Option<crate::quick_switch::QuickSwitchPreview>,
     pub(crate) motion_clock: de_paint::animation::AnimationClock,
     /// Last launch failure (shown by the error screen).
     pub launch_error: Option<String>,
@@ -872,6 +874,7 @@ pub fn init(flags: &Flags, display: &mut Display<De>) -> Result<De, InitError> {
         quick_focus: None,
         launch: crate::launch::LaunchTracker::new(),
         morph: None,
+        quick_switch: None,
         motion_clock,
         launch_error: None,
         catalog,

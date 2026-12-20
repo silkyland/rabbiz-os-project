@@ -9,7 +9,7 @@ pub mod screens;
 // Re-export module paths at crate root so internal and downstream imports stay concise.
 pub use chrome::{menu, nav_bar};
 pub use interaction::{
-    gestures, hun, i18n, nav, pager, press, pull, transitions, universal_search,
+    gestures, hun, i18n, nav, pager, press, pull, quick_switch, transitions, universal_search,
 };
 pub use screens::{
     boot, desktop_chrome, drawer, error, first_run, home, hun_banner, launch_morph, lock,

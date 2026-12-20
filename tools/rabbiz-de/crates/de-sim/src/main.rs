@@ -347,8 +347,35 @@ fn render_scene(name: &str, size: Size, s: &de_ui::i18n::Strings) -> Option<Pixe
         }
         "settings" => Some(de_ui::settings::render_index(size, s, t, "09:41")),
         "morph-open" | "morph-close" => Some(morph_strip(size, s, name == "morph-open")),
+        "quick-switch" => Some(quick_switch_scene(size)),
         _ => None,
     }
+}
+
+/// Deterministic mid-scrub QuickSwitch frame: two solid snapshot layers at a
+/// rightward (previous-app) offset with the status bar and gesture pill on top.
+fn quick_switch_scene(size: Size) -> Pixels {
+    use de_api::{Point, Rect};
+    use de_paint::Canvas;
+    use de_ui::quick_switch::{self, ScrubDirection};
+
+    let t = &de_design::tokens::DEFAULT;
+    let status_h = de_ui::chrome::status_height(size);
+    let stage = Rect::new(
+        0,
+        status_h,
+        size.w,
+        (size.h - status_h - de_ui::chrome::NAV_H).max(0),
+    );
+    let offset = stage.w as f32 * 0.5;
+    let cards = quick_switch::card_rects(stage, offset, ScrubDirection::Previous);
+    let mut c = Canvas::filled(size, t.bg);
+    c.fill_rect(cards.incoming, t.surface3);
+    c.fill_rect(cards.outgoing, t.accent_dim);
+    de_ui::chrome::status_bar(&mut c, t, &sim_status());
+    let bar = de_ui::nav_bar::gesture_bar(size);
+    c.blit(&bar, Point::new(0, size.h - bar.size.h));
+    c.into_pixels()
 }
 
 fn morph_strip(size: Size, strings: &de_ui::i18n::Strings, opening: bool) -> Pixels {
@@ -434,6 +461,7 @@ fn all_scenes() -> &'static [&'static str] {
         "settings",
         "morph-open",
         "morph-close",
+        "quick-switch",
     ]
 }
 

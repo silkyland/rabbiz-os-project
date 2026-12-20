@@ -90,7 +90,14 @@ pub fn composite_output(de: &De) -> Option<Pixels> {
         // `Space::elements()` yields bottom-to-top (back-to-front), matching
         // painter's-algorithm `canvas.blit()` so the topmost focused window
         // paints last on top of any background windows.
+        let preview_windows = de
+            .quick_switch
+            .as_ref()
+            .map(|p| (&p.current, &p.target));
         for window in de.space.elements() {
+            if crate::quick_switch::is_preview_window(window, preview_windows) {
+                continue;
+            }
             let loc = de.space.element_location(window).unwrap_or_default();
             if de.desktop_mode {
                 let geo = window.geometry();
@@ -130,6 +137,23 @@ pub fn composite_output(de: &De) -> Option<Pixels> {
                     ApiPoint::new(loc.x + offset.x, loc.y + offset.y),
                 );
             }
+        }
+        if let Some(preview) = de.quick_switch.as_ref() {
+            let cards = preview.cards();
+            let stage_x = preview.gesture.stage.x;
+            // Painter's order: incoming behind outgoing.
+            blit_preview_window(
+                &mut canvas,
+                de,
+                &preview.target,
+                cards.incoming.x - stage_x,
+            );
+            blit_preview_window(
+                &mut canvas,
+                de,
+                &preview.current,
+                cards.outgoing.x - stage_x,
+            );
         }
     } else if let Some(shell) = de.shell_px.as_ref() {
         let slide_y = if de.navigation.drawer_slide.value > 0.5 {
@@ -473,6 +497,29 @@ fn blit_layer(canvas: &mut Canvas, map: &LayerMap, layer: &LayerSurface) {
         return;
     };
     blit_surface(canvas, layer.wl_surface(), ApiPoint::new(loc.x, loc.y));
+}
+
+/// Blit a QuickSwitch preview window (real client surface + popups) at its
+/// normal location shifted horizontally by `dx`, matching the GPU path.
+fn blit_preview_window(
+    canvas: &mut Canvas,
+    de: &De,
+    window: &smithay::desktop::Window,
+    dx: i32,
+) {
+    let loc = de.space.element_location(window).unwrap_or_default();
+    let at = ApiPoint::new(loc.x + dx, loc.y);
+    let Some(surface) = window.wl_surface().map(std::borrow::Cow::into_owned) else {
+        return;
+    };
+    blit_surface(canvas, &surface, at);
+    for (popup, offset) in crate::popups::popups_of(window) {
+        blit_surface(
+            canvas,
+            popup.wl_surface(),
+            ApiPoint::new(at.x + offset.x, at.y + offset.y),
+        );
+    }
 }
 
 /// Blit a surface and all of its `wl_subsurface` children's committed shm buffers at `loc`.
