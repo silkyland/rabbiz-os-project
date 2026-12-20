@@ -1,6 +1,7 @@
 //! `de-system` — D-Bus service state + env contract (Linux + stubs).
 
 pub mod accel;
+pub mod appearance;
 pub mod auth;
 pub mod controls;
 pub mod env;

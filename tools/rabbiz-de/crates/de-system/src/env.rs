@@ -6,6 +6,10 @@
 const EXPORTS: &[(&str, &str)] = &[
     ("QT_QUICK_BACKEND", "software"),
     ("QT_QPA_PLATFORM", "wayland"),
+    // Desktop contract §3.2: Qt/KDE apps read the palette written by
+    // rabbiz-appearance from ~/.config/kdeglobals (without this they render
+    // light, see S2 plasma-settings finding).
+    ("QT_QPA_PLATFORMTHEME", "kde"),
     // Apps render software; wrappers may bump their own scale factor.
     ("RABBIZ_FORCE_SOFTWARE", "1"),
     ("QT_SCALE_FACTOR", "1"),
@@ -32,7 +36,6 @@ const UNSETS: &[&str] = &[
     "__EGL_VENDOR_LIBRARY_FILENAMES",
     "QSG_RHI_BACKEND",
     "MESA_LOADER_DRIVER_OVERRIDE",
-    "QT_QPA_PLATFORMTHEME",
     "WLR_RENDERER",
     "WLR_BACKENDS",
     "WLR_DRM_DEVICES",
@@ -104,6 +107,7 @@ mod tests {
         assert_eq!(map["RABBIZ_FORCE_SOFTWARE"], "1");
         assert_eq!(map["QT_SCALE_FACTOR"], "1");
         assert_eq!(map["QT_QPA_PLATFORM"], "wayland");
+        assert_eq!(map["QT_QPA_PLATFORMTHEME"], "kde");
         assert_eq!(map["XKB_DEFAULT_LAYOUT"], "us,th");
         assert_eq!(map["XKB_DEFAULT_OPTIONS"], "grp:alt_shift_toggle");
         assert_eq!(map["XDG_CURRENT_DESKTOP"], "Rabbiz");
@@ -125,6 +129,11 @@ mod tests {
         }
         assert!(UNSET_PREFIXES.contains(&"RABBIZ_EXYNOS_"));
         assert!(UNSET_PREFIXES.contains(&"WLR_"));
+        // Qt theming is exported for apps, never cleared.
+        assert!(!UNSETS.contains(&"QT_QPA_PLATFORMTHEME"));
+        assert!(app_env()
+            .iter()
+            .any(|(k, v)| *k == "QT_QPA_PLATFORMTHEME" && *v == Some("kde")));
     }
 
     #[test]
@@ -133,6 +142,8 @@ mod tests {
         // `export` is required: eval'd `KEY='v'` alone stays a shell-local var.
         assert!(out.contains("export RABBIZ_FORCE_SOFTWARE='1'\n"));
         assert!(out.contains("export XDG_CURRENT_DESKTOP='Rabbiz'\n"));
+        assert!(out.contains("export QT_QPA_PLATFORMTHEME='kde'\n"));
+        assert!(!out.contains("unset QT_QPA_PLATFORMTHEME\n"));
         assert!(out.contains("unset LD_PRELOAD\n"));
         assert!(out.contains("unset $(compgen -v WLR_ || true)\n"));
         assert!(out.contains("unset $(compgen -v RABBIZ_EXYNOS_ || true)\n"));

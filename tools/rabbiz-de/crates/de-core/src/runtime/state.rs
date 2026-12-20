@@ -459,6 +459,30 @@ pub(crate) fn shell_locales_vec_for(language: Option<&str>) -> Vec<String> {
     }
 }
 
+/// Resolve the active `(light, accent RGBA)` pair for the appearance writer:
+/// the `deAccent` id wins when known, else the already-resolved `theme.accent`.
+pub(crate) fn appearance_request(
+    prefs: &de_config::Prefs,
+    theme: &de_design::tokens::Theme,
+) -> (bool, [u8; 4]) {
+    let mode = if prefs.theme_mode.trim() == "dark" {
+        de_design::theme::Mode::Dark
+    } else {
+        de_design::theme::persisted_mode()
+    };
+    let accent = de_design::theme::accent_colors(mode, &prefs.accent)
+        .map_or(theme.accent, |colors| colors.accent);
+    (mode == de_design::theme::Mode::Light, accent)
+}
+
+/// Queue the desktop appearance writer (M4-T6) for the active palette so
+/// third-party Qt/GTK/Chromium apps follow the shell's mode and accent.
+/// Non-blocking and coalesced inside `de_system::appearance`.
+pub(crate) fn schedule_appearance(prefs: &de_config::Prefs, theme: &de_design::tokens::Theme) {
+    let (light, accent) = appearance_request(prefs, theme);
+    de_system::appearance::request_for(light, accent);
+}
+
 /// Current process RSS in KiB (`/proc/self/status VmRSS`).
 #[must_use]
 pub fn rss_kb() -> u64 {
@@ -529,6 +553,7 @@ pub fn init(flags: &Flags, display: &mut Display<De>) -> Result<De, InitError> {
     } else {
         de_design::theme::persisted_mode().theme()
     };
+    schedule_appearance(app_prefs.prefs(), &theme);
 
     let (session, seat_notifier, setup, mut renderer, compositor, output, render_node) = match flags
         .backend
@@ -1287,6 +1312,25 @@ mod tests {
             assert_eq!(visible.bottom, de_design::tokens::GESTURE_BAR_HEIGHT);
             assert_eq!(system_bar_insets(size, true), de_api::EdgeInsets::ZERO);
         }
+    }
+
+    #[test]
+    fn appearance_request_resolves_known_accent_and_falls_back_to_theme() {
+        let mut prefs = de_config::Prefs::default();
+        prefs.theme_mode = "dark".into();
+        prefs.accent = "blue".into();
+        let theme = de_design::tokens::DARK;
+        let (light, accent) = appearance_request(&prefs, &theme);
+        assert!(!light);
+        assert_eq!(accent, [0x60, 0xA5, 0xFA, 0xFF]);
+
+        // Unknown id keeps the resolved theme accent.
+        prefs.accent = "unknown".into();
+        let mut custom = theme;
+        custom.accent = [0x12, 0x34, 0x56, 0xFF];
+        let (light, accent) = appearance_request(&prefs, &custom);
+        assert!(!light);
+        assert_eq!(accent, [0x12, 0x34, 0x56, 0xFF]);
     }
 
     #[test]

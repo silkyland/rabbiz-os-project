@@ -703,6 +703,7 @@ impl De {
         let next = persist_theme_mode(self.app_prefs.prefs(), mode)?;
         self.app_prefs = de_apps::prefs::AppPrefs::wrap(next);
         self.theme = de_design::theme::theme_for(mode);
+        crate::state::schedule_appearance(self.app_prefs.prefs(), &self.theme);
         self.osd_fx.mark_stale();
         self.hun_fx.mark_stale();
         self.gesture_bar = None;
@@ -748,6 +749,7 @@ impl De {
                 } else {
                     de_design::theme::persisted_mode().theme()
                 };
+                crate::state::schedule_appearance(self.app_prefs.prefs(), &self.theme);
                 self.osd_fx.mark_stale();
                 self.hun_fx.mark_stale();
                 self.gesture_bar = None;
